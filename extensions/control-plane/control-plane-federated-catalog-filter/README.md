@@ -107,58 +107,58 @@ Request payload sent to the authority service:
 
 5. **Filtered Catalog Response**:
    - Authority validates credentials
-   - Queries the federated catalog with the `QuerySpec` and applies the visibility filter (dataset policies)
-   - Returns the filtered catalogs; the control plane returns this reply as is
+   - Queries the federated catalog with the `QuerySpec` and removes the datasets the participant may not see (dataset policies)
+   - Returns the federated catalog reply without those datasets; the control plane returns this reply as is
 
 ### Filtered Catalog Response
 
-The response is the catalog filter's own output, not the federated catalog management v4 shape. The filter
-serializes the catalogs with the EDC DSP 2025-1 transformers and compacts them with its `CATALOG_FILTER_API` scope:
-the DSP 2025-1 context, the EDC dspace context and the DSE prefixes (`dse`, `dse-policy`, `skos`, `prov`, `adms`).
-Terms defined by the DSP 2025-1 context are unprefixed and always arrays where the context declares a set
-(`dataset`, `service`, `distribution`, `hasPolicy`, `permission`, `constraint`); other terms keep their prefix
-(`dct:`, `dcat:`, `edc:`, ...). Shortened example:
+The response is the federated catalog management v4 reply (`POST /v4/catalogs/request` of the federated catalog),
+unchanged apart from the datasets this participant may not see, which the catalog filter removes. It has the same
+structure as the federated catalog reply: compacted with the EDC management context
+(`https://w3id.org/edc/connector/management/v2`) and the DSE prefixes (`dse`, `dse-policy`, `skos`, `prov`, `adms`).
+That context has no `@vocab` and no ODRL terms, so ODRL keys are full IRIs, the DSP 2025-1 `participantId` is a full
+IRI with an `@id` node, and a single value (e.g. one dataset, one offer) is an object rather than an array.
+Shortened example:
 
 ```json
 [
   {
-    "@id": "10363878-6cee-45d2-b57c-d476cc418619",
-    "@type": "Catalog",
-    "participantId": "did:web:provider-identityhub:api:did",
+    "@id": "6a91ff6f-c290-43a0-b4ca-d1a748166a60",
+    "@type": "dcat:Catalog",
+    "https://w3id.org/dspace/2025/1/participantId": { "@id": "did:web:provider-identityhub:api:did" },
     "edc:originator": "https://provider-controlplane:8282/api/dsp/2025-1",
-    "service": [
-      { "@id": "...", "@type": "DataService", "endpointDescription": "dspace:connector",
-        "endpointURL": "https://provider-controlplane:8282/api/dsp/2025-1" }
-    ],
-    "dataset": [
+    "dcat:service": { "@id": "...", "@type": "dcat:DataService", "dcat:endpointDescription": "dspace:connector",
+                      "dcat:endpointURL": "https://provider-controlplane:8282/api/dsp/2025-1" },
+    "dcat:dataset": [
       {
         "@id": "rest-api",
-        "@type": "Dataset",
-        "id": "rest-api",
-        "description": "a basic REST API",
-        "edc:name": "Test Asset REST",
-        "edc:createdAt": "2026-11-06T18:36:18.479Z",
-        "hasPolicy": [
-          {
-            "@id": "<offer id>",
-            "@type": "Offer",
-            "permission": [
-              { "action": "use",
-                "constraint": [ { "leftOperand": "dse-policy:Membership", "operator": "eq", "rightOperand": "active" } ] }
-            ]
-          }
-        ],
-        "distribution": [
-          { "@type": "Distribution", "format": "HttpData-PULL",
-            "accessService": { "@id": "...", "@type": "DataService", "endpointDescription": "dspace:connector",
-                               "endpointURL": "https://provider-controlplane:8282/api/dsp/2025-1" } }
+        "@type": "dcat:Dataset",
+        "edc:id": "rest-api",
+        "edc:createdAt": "2026-11-17T14:06:54.194Z",
+        "http://www.w3.org/ns/odrl/2/hasPolicy": {
+          "@id": "<offer id>",
+          "@type": "http://www.w3.org/ns/odrl/2/Offer",
+          "http://www.w3.org/ns/odrl/2/permission": {
+            "http://www.w3.org/ns/odrl/2/action": { "@id": "http://www.w3.org/ns/odrl/2/use" },
+            "http://www.w3.org/ns/odrl/2/constraint": {
+              "http://www.w3.org/ns/odrl/2/leftOperand": { "@id": "dse-policy:Membership" },
+              "http://www.w3.org/ns/odrl/2/operator": { "@id": "http://www.w3.org/ns/odrl/2/eq" },
+              "http://www.w3.org/ns/odrl/2/rightOperand": "active"
+            }
+          },
+          "http://www.w3.org/ns/odrl/2/prohibition": [],
+          "http://www.w3.org/ns/odrl/2/obligation": []
+        },
+        "dcat:distribution": [
+          { "@type": "dcat:Distribution", "dct:format": { "@id": "HttpData-PULL" },
+            "dcat:accessService": { "@id": "...", "@type": "dcat:DataService", "dcat:endpointDescription": "dspace:connector",
+                                    "dcat:endpointURL": "https://provider-controlplane:8282/api/dsp/2025-1" } }
         ]
       }
     ],
     "dcat:themeTaxonomy": { "@id": "urn:dse:taxonomy", "@type": "skos:ConceptScheme", "skos:hasTopConcept": { "...": "..." } },
     "@context": [
-      "https://w3id.org/dspace/2025/1/context.jsonld",
-      "https://w3id.org/edc/dspace/v0.0.1",
+      "https://w3id.org/edc/connector/management/v2",
       { "dse": "https://w3id.org/dse/v0.0.1/ns/", "dse-policy": "https://w3id.org/dse/policy/",
         "prov": "http://www.w3.org/ns/prov#", "skos": "http://www.w3.org/2004/02/skos/core#", "adms": "http://www.w3.org/ns/adms#" }
     ]
@@ -166,10 +166,16 @@ Terms defined by the DSP 2025-1 context are unprefixed and always arrays where t
 ]
 ```
 
-A catalog without visible datasets has no `dataset` key. Offers are serialized by the EDC DSP 2025-1 policy
-transformer: empty `prohibition` / `obligation` lists are omitted, rule lists and `constraint` are arrays, `action`,
-`operator` and `leftOperand` are plain strings (`use`, `eq`, `dse-policy:Membership`), and `assigner` / `assignee` /
-`target`, when a policy has them, are plain IRIs (the catalog offers currently have none of the three).
+The participant's own catalog is returned as the federated catalog has it. In another participant's catalog, a dataset
+is removed when the participant does not satisfy one of its offers (catalog discovery policies); every other key of the
+catalog and of the remaining datasets is kept as the federated catalog wrote it. After the removal the datasets have the form the federated
+catalog (EDC compaction) gives them: none left = no `dcat:dataset` key (never an empty array), one = an object, several =
+an array.
+
+The filter works as an allow-list: it keeps a dataset (or nested `dcat:catalog`) entry only if its `@id`, expanded in the
+context of the catalog, is the id of a dataset that was evaluated and passed. So the result does not depend on how the
+id is compacted (`asset-1`, `edc:asset-1`, a full IRI), and an entry that cannot be matched is hidden, not shown. A
+catalog that the transformer cannot read is dropped.
 
 ### Token Generation
 

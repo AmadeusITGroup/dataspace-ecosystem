@@ -27,8 +27,9 @@ paths:
                 type: array
                 items:
                   type: object
-          description: "The filtered catalogs: a JSON array of DSP 2025-1 catalogs\
-            \ (empty when there are none)"
+          description: "The filtered catalogs: the federated catalog management v4\
+            \ reply without the datasets the participant may not see (an empty JSON array\
+            \ when there are no catalogs)"
         "400":
           content:
             application/json:

@@ -86,8 +86,9 @@ public class CatalogFilteringController implements FederatedCatalogFilteringApiV
 
     /**
      * Forwards the query to the authority catalog filter and returns the filter's reply as is: same HTTP status, same
-     * {@code Content-Type}, same body. The body is not parsed: on success it is the JSON array of catalogs compacted by
-     * the filter (DSP 2025-1 context). The management v4 JSON-LD interceptor only handles the request (compact
+     * {@code Content-Type}, same body. The body is not parsed: on success it is the federated catalog management v4
+     * reply without the datasets this participant may not see. The management v4 JSON-LD interceptor only handles the
+     * request (compact
      * {@code @type} validation, expansion); it does not compact the {@code byte[]} entity.
      * Failures before the filter replies use the EDC error mapping: {@code 400} invalid query, {@code 502} the filter URL
      * cannot be resolved or the filter cannot be reached, {@code 500} the credentials token cannot be obtained.

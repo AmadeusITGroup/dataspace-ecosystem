@@ -22,7 +22,7 @@ This extension provides a VC (Verifiable Credential)-based filtering mechanism f
   1. Validates the incoming token representation
   2. Authenticates the request using the IdentityService
   3. Fetches and filters the catalog based on participant credentials
-  4. Returns filtered catalogs as JSON-LD
+  4. Returns the federated catalog reply without the datasets the participant may not see
 - **Response Codes** (the participant control plane forwards them as is). Errors are thrown as EDC exceptions and
   written by the EDC exception mappers with the EDC JSON error body (`[{"message", "type", "path", "invalidValue"}]`):
   - `200 OK`: the filtered catalogs (an empty JSON array when there are none)
@@ -35,9 +35,12 @@ This extension provides a VC (Verifiable Credential)-based filtering mechanism f
     exception that keeps the federated catalog message (`ObjectNotFoundException` has a fixed text); the message names
     that status. Bodies that are not EDC error bodies (e.g. the Jetty error page of a `500`) are only logged
   - `500 Internal Server Error`: unexpected error; EDC sets no entity, so the body is the Jetty error page
-- **Response body**: a JSON array of catalogs written with the EDC DSP 2025-1 transformers and compacted with the
-  `CATALOG_FILTER_API` scope (DSP 2025-1 context, EDC dspace context, DSE prefixes). The control plane
-  `POST /v4/catalogs/request` returns it unchanged, see
+- **Response body**: the federated catalog management v4 reply (JSON array of catalogs compacted with the EDC
+  management context), unchanged apart from the datasets the participant may not see. Each catalog is read into a
+  `Catalog` only to evaluate the dataset policies; the hidden datasets are then removed from the federated catalog's
+  own JSON (after the removal as the EDC compaction does: no dataset left = no `dcat:dataset` key, one = an object,
+  several = an array; same for nested `dcat:catalog`), which is returned as a string so the JSON-LD interceptor of the filter API does not re-compact it. The
+  control plane `POST /v4/catalogs/request` returns it unchanged, see
   [`control-plane-federated-catalog-filter`](../../control-plane/control-plane-federated-catalog-filter/README.md#filtered-catalog-response).
 
 ### Extension

@@ -54,7 +54,8 @@ public interface FederatedCatalogFilterApiV2 {
             "body is the Jetty error page.",
             security = {@SecurityRequirement(name = "bearerAuth"), @SecurityRequirement(name = "apiKeyAuth")},
             responses = {
-                    @ApiResponse(responseCode = "200", description = "The filtered catalogs: a JSON array of DSP 2025-1 catalogs (empty when there are none)",
+                    @ApiResponse(responseCode = "200", description = "The filtered catalogs: the federated catalog management v4 reply " +
+                            "without the datasets the participant may not see (an empty JSON array when there are no catalogs)",
                             content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(type = "object")))),
                     @ApiResponse(responseCode = "400", description = "The request has no participant token (tokenRepresentation), or the federated catalog " +
                             "rejected the query with 400, e.g. a sortField that no dataset has (its messages are kept)", content = @Content(mediaType = "application/json",

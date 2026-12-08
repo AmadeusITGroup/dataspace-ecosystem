@@ -38,15 +38,15 @@ public interface FederatedCatalogFilteringApiV2 {
             "catalog query API (POST /v4/catalogs/request) and has its own path. The control plane sends the QuerySpec to the " +
             "authority catalog filter, which queries the federated catalog and removes the datasets this participant may not see, " +
             "and returns the filter's reply as is: same status, Content-Type and body, no JSON-LD processing. " +
-            "The response is not the federated catalog management v4 one: the catalogs are in the DSP 2025-1 form, compacted with " +
-            "the DSP 2025-1 context (https://w3id.org/dspace/2025/1/context.jsonld), the EDC dspace context (https://w3id.org/edc/dspace/v0.0.1) " +
-            "and the DSE prefixes (dse, dse-policy, skos, prov, adms): Catalog with dataset, service, participantId; Dataset with hasPolicy " +
-            "and distribution; Offer with permission, action, constraint, leftOperand, operator, rightOperand.",
+            "The response is the federated catalog management v4 reply (same structure, compacted with the EDC management " +
+            "context https://w3id.org/edc/connector/management/v2 and the DSE prefixes dse, dse-policy, skos, prov, adms), " +
+            "without the datasets this participant may not see.",
             security = {@SecurityRequirement(name = "bearerAuth"), @SecurityRequirement(name = "apiKeyAuth")},
             requestBody = @RequestBody(required = false, description = "Optional QuerySpec. A present body must have the compact @type QuerySpec (management v4), otherwise 400 is returned.",
                     content = @Content(schema = @Schema(ref = ManagementApiJsonSchema.V4.QUERY_SPEC))),
             responses = {
-                    @ApiResponse(responseCode = "200", description = "The filtered catalogs, as returned by the catalog filter: a JSON array of DSP 2025-1 catalogs",
+                    @ApiResponse(responseCode = "200", description = "The filtered catalogs, as returned by the catalog filter: " +
+                            "the federated catalog management v4 reply without the datasets this participant may not see",
                             content = @Content(mediaType = "application/json", array = @ArraySchema(schema = @Schema(type = "object")))),
                     @ApiResponse(responseCode = "400", description = "The request body is not a valid v4 QuerySpec (e.g. missing, expanded or wrong @type), " +
                             "or the catalog filter answered 400 (no participant token, or the federated catalog rejected the query, e.g. a sortField " +

@@ -83,13 +83,13 @@ public class VcCatalogFilterExtension implements ServiceExtension {
         monitor.info("Initializing VC Catalogue Filter Extension");
         HttpClient httpClient = HttpClient.newHttpClient();
         registerContexts(jsonLd, namespaceConfig);
-        // the authority catalog is a DSP 2025-1 catalog: use the transformers EDC registers for that context
-        // (catalog, dataset, distribution, data service, ODRL policy, QuerySpec) instead of registering our own
+        // the transformers EDC registers for the DSP 2025-1 context read the federated catalog reply into Catalog
+        // objects, to evaluate the dataset policies (catalog, dataset, ODRL policy), and write the QuerySpec
         var catalogTransformers = transformerRegistry.forContext(DSP_TRANSFORMER_CONTEXT_V_2025_1);
         portMappingRegistry.register(new PortMapping(CATALOG_QUERY, apiConfiguration.port(), apiConfiguration.path()));
         AuthorityCatalogFilterDidResolver didresolver = new AuthorityCatalogFilterDidResolver(didResolverRegistry, authorityDid);
         FederatedCatalogService catalogService = new FederatedCatalogService(policyEngine, monitor, didresolver, catalogTransformers, jsonLd, httpClient);
-        var controller = new VcCatalogFilterController(context, monitor, catalogService, identityService, catalogTransformers);
+        var controller = new VcCatalogFilterController(context, monitor, catalogService, identityService);
         webService.registerResource(CATALOG_QUERY, controller);
         webService.registerResource(
                 CATALOG_QUERY,

@@ -4,12 +4,15 @@ import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonException;
 import jakarta.json.JsonObject;
+import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonReader;
 import jakarta.json.JsonString;
+import jakarta.json.JsonValue;
 import org.eclipse.dse.iam.policy.CatalogDiscoveryPolicyContext;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Catalog;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Dataset;
 import org.eclipse.edc.jsonld.spi.JsonLd;
+import org.eclipse.edc.jsonld.spi.JsonLdKeywords;
 import org.eclipse.edc.participant.spi.ParticipantAgent;
 import org.eclipse.edc.policy.engine.spi.PolicyEngine;
 import org.eclipse.edc.policy.model.Policy;
@@ -34,19 +37,32 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.stream.Collectors;
+import java.util.Set;
 
 import static org.eclipse.edc.FilterConstants.VC_CLAIMS;
 import static org.eclipse.edc.VcCatalogFilterExtension.CATALOG_FILTER_SCOPE;
+import static org.eclipse.edc.jsonld.spi.JsonLdKeywords.ID;
+import static org.eclipse.edc.jsonld.spi.Namespaces.DCAT_SCHEMA;
 
 
 public class FederatedCatalogService {
+
+    /**
+     * The keys a compacted catalog may hold its datasets under: management v4 ({@code dcat:} prefix), DSP 2025-1 term,
+     * full IRI.
+     */
+    private static final List<String> DATASET_KEYS = List.of("dcat:dataset", "dataset", DCAT_SCHEMA + "dataset");
+
+    /**
+     * The keys a compacted catalog may hold nested catalogs under; the DSP transformer reads them as datasets.
+     */
+    private static final List<String> CATALOG_KEYS = List.of("dcat:catalog", "catalog", DCAT_SCHEMA + "catalog");
 
     private final HttpClient httpClient;
     private final PolicyEngine policyEngine;
@@ -64,43 +80,187 @@ public class FederatedCatalogService {
         this.jsonLd = jsonLd;
     }
 
-    public Collection<Catalog> fetchAndFilterCatalog(ClaimToken participantVcs, String participantDid, QuerySpec query) throws Exception {
+    /**
+     * Queries the federated catalog and removes the datasets the participant may not see. The reply is the federated
+     * catalog's own JSON (management v4 compaction), unchanged apart from the removed datasets.
+     */
+    public JsonArray fetchAndFilterCatalog(ClaimToken participantVcs, String participantDid, QuerySpec query) throws Exception {
         CatalogDiscoveryPolicyContext policyContext = createContext(participantVcs, participantDid);
-        Collection<Catalog> catalogs = retrieveCatalog(query);
-        if (catalogs == null || catalogs.isEmpty()) {
+        JsonArray catalogs = retrieveCatalog(query);
+        if (catalogs.isEmpty()) {
             monitor.warning("No catalogs retrieved from the remote source");
-            return Collections.emptyList();
+            return catalogs;
         }
         return filterCatalog(catalogs, policyContext, participantDid);
     }
 
-    protected Collection<Catalog> filterCatalog(Collection<Catalog> catalogs, CatalogDiscoveryPolicyContext policyContext, String participantDid) {
-        Collection<Catalog> filteredCatalogs = new ArrayList<>();
-        for (Catalog catalog : catalogs) {
+    /**
+     * Removes from each catalog the datasets whose policies the participant does not satisfy. Each catalog is read into
+     * a {@link Catalog} only to evaluate those policies; the returned JSON is the input JSON keeping only the entries
+     * that were evaluated and passed (allow-list). The participant's own catalog is returned unchanged; a catalog that
+     * cannot be read is dropped.
+     */
+    protected JsonArray filterCatalog(JsonArray catalogs, CatalogDiscoveryPolicyContext policyContext, String participantDid) {
+        var filteredCatalogs = Json.createArrayBuilder();
+        for (var catalogJson : catalogs) {
+            if (!(catalogJson instanceof JsonObject catalogObject)) {
+                monitor.warning("Skipping non-object entry in catalog array");
+                continue;
+            }
+            var catalog = toCatalog(catalogObject);
             if (catalog == null) {
-                monitor.warning("Encountered null catalog entry, skipping");
                 continue;
             }
             if (Objects.equals(catalog.getParticipantId(), participantDid)) {
-                filteredCatalogs.add(catalog);
+                filteredCatalogs.add(catalogObject);
                 continue;
             }
-            
-            List<Dataset> filteredDatasets = catalog.getDatasets().stream()
-                    .filter(dataset -> evaluateDatasetPolicy(dataset, policyContext))
-                    .collect(Collectors.toList());
-
-            Catalog filteredCatalog = Catalog.Builder.newInstance()
-                    .id(catalog.getId())
-                    .participantId(catalog.getParticipantId())
-                    .datasets(filteredDatasets)
-                    .dataServices(catalog.getDataServices())
-                    .properties(catalog.getProperties())
-                    .build();
-
-            filteredCatalogs.add(filteredCatalog);
+            filteredCatalogs.add(keepVisibleEntries(catalogObject, catalog, policyContext, null));
         }
-        return filteredCatalogs;
+        return filteredCatalogs.build();
+    }
+
+    private @Nullable Catalog toCatalog(JsonObject catalogObject) {
+        var expanded = jsonLd.expand(catalogObject);
+        if (expanded.failed()) {
+            monitor.warning("Issues with JSON expansion");
+            return null;
+        }
+        var result = transformerRegistry.transform(expanded.getContent(), Catalog.class);
+        if (result.failed()) {
+            monitor.warning("Failed to transform catalog entry: " + String.join("; ", result.getFailureMessages()));
+            return null;
+        }
+        return result.getContent();
+    }
+
+    /**
+     * A copy of the compacted catalog that keeps, under its dataset and nested catalog keys, only the entries proven
+     * visible: a {@link JsonObject} whose expanded {@code @id} is the id of a dataset that was evaluated and passed.
+     * Everything else (denied, never evaluated, not an object, no id, id that cannot be expanded) is dropped, so a
+     * mismatch hides an entry instead of showing it. Compacted ids ({@code edc:x}) are expanded in the context of the
+     * catalog before the comparison. Nested catalogs that stay are filtered the same way; one the transformer rejects
+     * is dropped. Every other key is kept as is.
+     *
+     * @param inheritedContext the {@code @context} of the enclosing catalog, for nested catalogs without their own
+     */
+    private JsonObject keepVisibleEntries(JsonObject catalogObject, Catalog catalog, CatalogDiscoveryPolicyContext policyContext,
+                                          @Nullable JsonValue inheritedContext) {
+        var context = catalogObject.containsKey(JsonLdKeywords.CONTEXT) ? catalogObject.get(JsonLdKeywords.CONTEXT) : inheritedContext;
+        var visibleIds = visibleDatasetIds(catalog, policyContext);
+        var builder = Json.createObjectBuilder(catalogObject);
+        var changed = false;
+        for (var key : DATASET_KEYS) {
+            changed |= filterEntries(catalogObject, builder, key, visibleIds, context, policyContext, false);
+        }
+        for (var key : CATALOG_KEYS) {
+            changed |= filterEntries(catalogObject, builder, key, visibleIds, context, policyContext, true);
+        }
+        return changed ? builder.build() : catalogObject;
+    }
+
+    /**
+     * The ids of the datasets of the catalog that passed their policy evaluation. An id that is also the id of a
+     * denied dataset is not visible.
+     */
+    private Set<String> visibleDatasetIds(Catalog catalog, CatalogDiscoveryPolicyContext policyContext) {
+        var passed = new HashSet<String>();
+        var denied = new HashSet<String>();
+        for (var dataset : catalog.getDatasets()) {
+            (evaluateDatasetPolicy(dataset, policyContext) ? passed : denied).add(dataset.getId());
+        }
+        passed.removeAll(denied);
+        return passed;
+    }
+
+    /**
+     * Replaces {@code key} in the builder by its visible entries. Returns whether the key was changed. With
+     * {@code nestedCatalogs} the entries are catalogs: the ones that stay are filtered recursively.
+     */
+    private boolean filterEntries(JsonObject catalogObject, JsonObjectBuilder builder, String key, Set<String> visibleIds,
+                                  @Nullable JsonValue context, CatalogDiscoveryPolicyContext policyContext,
+                                  boolean nestedCatalogs) {
+        var value = catalogObject.get(key);
+        if (value == null) {
+            return false;
+        }
+        // a single entry is compacted as an object, several as an array; an unchanged value is left as it is
+        List<JsonValue> entries = value instanceof JsonArray array ? array : List.of(value);
+        var visible = new ArrayList<JsonValue>();
+        var modified = false;
+        for (var entry : entries) {
+            if (!(entry instanceof JsonObject entryObject)) {
+                continue;
+            }
+            var id = expandedId(entryObject, context);
+            if (id == null || !visibleIds.contains(id)) {
+                continue;
+            }
+            if (nestedCatalogs) {
+                var nested = filterNestedCatalog(entryObject, policyContext, context);
+                if (nested == null) {
+                    continue;
+                }
+                modified |= nested != entryObject;
+                visible.add(nested);
+            } else {
+                visible.add(entryObject);
+            }
+        }
+        if (visible.size() == entries.size() && !modified) {
+            return false;
+        }
+        // same form as the EDC compaction of the federated catalog: no entry = no key, one entry = the object, else an array
+        switch (visible.size()) {
+            case 0 -> builder.remove(key);
+            case 1 -> builder.add(key, visible.get(0));
+            default -> builder.add(key, Json.createArrayBuilder(visible));
+        }
+        return true;
+    }
+
+    private @Nullable JsonObject filterNestedCatalog(JsonObject nestedObject, CatalogDiscoveryPolicyContext policyContext, @Nullable JsonValue context) {
+        var withContext = withContext(nestedObject, context);
+        var nested = toCatalog(withContext);
+        if (nested == null) {
+            return null;
+        }
+        var filtered = keepVisibleEntries(withContext, nested, policyContext, context);
+        // do not add the inherited @context to the entry in the reply
+        return filtered == withContext ? nestedObject : removeInheritedContext(filtered, nestedObject);
+    }
+
+    private static JsonObject removeInheritedContext(JsonObject filtered, JsonObject original) {
+        var builder = Json.createObjectBuilder(filtered);
+        if (original.containsKey(JsonLdKeywords.CONTEXT)) {
+            builder.add(JsonLdKeywords.CONTEXT, original.get(JsonLdKeywords.CONTEXT));
+        } else {
+            builder.remove(JsonLdKeywords.CONTEXT);
+        }
+        return builder.build();
+    }
+
+    private static JsonObject withContext(JsonObject entry, @Nullable JsonValue context) {
+        if (context == null || entry.containsKey(JsonLdKeywords.CONTEXT)) {
+            return entry;
+        }
+        return Json.createObjectBuilder(entry).add(JsonLdKeywords.CONTEXT, context).build();
+    }
+
+    /**
+     * The expanded {@code @id} of one compacted entry, expanded in the context of its catalog; null if the entry has
+     * no id or cannot be expanded.
+     */
+    private @Nullable String expandedId(JsonObject entry, @Nullable JsonValue context) {
+        if (!entry.containsKey(ID)) {
+            return null;
+        }
+        var expanded = jsonLd.expand(withContext(entry, context));
+        if (expanded.failed()) {
+            monitor.warning("Issues with JSON expansion of a catalog entry, it is not returned");
+            return null;
+        }
+        return expanded.getContent().getString(ID, null);
     }
 
     private boolean evaluateDatasetPolicy(Dataset dataset, CatalogDiscoveryPolicyContext policyContext) {
@@ -142,13 +302,14 @@ public class FederatedCatalogService {
     }
 
     /**
-     * Queries the federated catalog of the authority (management v4 {@code POST /v4/catalogs/request}).
+     * Queries the federated catalog of the authority (management v4 {@code POST /v4/catalogs/request}) and returns its
+     * reply as is.
      * <p>
      * Failures are EDC exceptions, written by the EDC exception mappers of the catalog filter API: the federated
      * catalog URL cannot be resolved or the federated catalog cannot be reached: {@link BadGatewayException} (502);
      * the federated catalog replies with an error: see {@link #federatedCatalogError(int, String)}.
      */
-    protected Collection<Catalog> retrieveCatalog(QuerySpec query) throws InterruptedException {
+    protected JsonArray retrieveCatalog(QuerySpec query) throws InterruptedException {
         String catalogUrl = didResolver.fetchCatalogFilterUrl()
                 .orElseThrow(failure -> new BadGatewayException("Could not resolve the federated catalog url: " + failure.getFailureDetail()));
 
@@ -168,29 +329,7 @@ public class FederatedCatalogService {
         }
 
         try (JsonReader reader = Json.createReader(new StringReader(response.body()))) {
-            JsonArray array = reader.readArray();
-            List<Catalog> catalogs = new ArrayList<>(array.size());
-
-            for (var jsonValue : array) {
-                if (!(jsonValue instanceof JsonObject jsonObject)) {
-                    monitor.warning("Skipping non-object entry in catalog array");
-                    continue;
-                }
-
-                var expanded = jsonLd.expand(jsonObject);
-
-                if (expanded.failed()) {
-                    monitor.warning("Issues with JSON expansion");
-                    continue;
-                }
-                var result = transformerRegistry.transform(expanded.getContent(), Catalog.class);
-                if (result.succeeded()) {
-                    catalogs.add(result.getContent());
-                } else {
-                    monitor.warning("Failed to transform catalog entry: " + String.join("; ", result.getFailureMessages()));
-                }
-            }
-            return catalogs;
+            return reader.readArray();
         }
     }
 

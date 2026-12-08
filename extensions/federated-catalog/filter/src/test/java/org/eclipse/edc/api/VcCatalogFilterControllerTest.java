@@ -1,5 +1,7 @@
 package org.eclipse.edc.api;
 
+import jakarta.json.Json;
+import jakarta.json.JsonValue;
 import org.eclipse.edc.FilterRequest;
 import org.eclipse.edc.spi.EdcException;
 import org.eclipse.edc.spi.iam.ClaimToken;
@@ -10,7 +12,6 @@ import org.eclipse.edc.spi.monitor.Monitor;
 import org.eclipse.edc.spi.query.QuerySpec;
 import org.eclipse.edc.spi.result.Result;
 import org.eclipse.edc.spi.system.ServiceExtensionContext;
-import org.eclipse.edc.transform.spi.TypeTransformerRegistry;
 import org.eclipse.edc.util.FederatedCatalogService;
 import org.eclipse.edc.web.spi.exception.BadGatewayException;
 import org.eclipse.edc.web.spi.exception.EdcApiException;
@@ -20,7 +21,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -37,7 +37,6 @@ class VcCatalogFilterControllerTest {
     private final Monitor monitor = mock();
     private final FederatedCatalogService catalogService = mock();
     private final IdentityService identityService = mock();
-    private final TypeTransformerRegistry transformerRegistry = mock();
     private final TokenRepresentation token = TokenRepresentation.Builder.newInstance().token("jwt").build();
     private final ClaimToken claimToken = ClaimToken.Builder.newInstance().build();
     private final FilterRequest request = new FilterRequest(token, "did:web:participant", QuerySpec.none());
@@ -51,13 +50,29 @@ class VcCatalogFilterControllerTest {
     void filter_shouldUseConfiguredParticipantContextId() throws Exception {
         tokenIsValid();
         when(catalogService.fetchAndFilterCatalog(claimToken, "did:web:participant", QuerySpec.none()))
-                .thenReturn(List.of());
+                .thenReturn(JsonValue.EMPTY_JSON_ARRAY);
 
         var response = controller().filter(request);
 
         assertThat(response.getStatus()).isEqualTo(200);
-        assertThat(response.getEntity()).isEqualTo(List.of());
+        assertThat(response.getEntity()).isEqualTo("[]");
         verify(identityService).verifyJwtToken(eq("participant-1"), eq(token), any(VerificationContext.class));
+    }
+
+    @Test
+    void filter_returnsTheFilteredFederatedCatalogJsonAsIs() throws Exception {
+        tokenIsValid();
+        var catalogs = Json.createArrayBuilder()
+                .add(Json.createObjectBuilder().add("@id", "catalog").add("@type", "dcat:Catalog")
+                        .add("dcat:dataset", Json.createArrayBuilder().add(Json.createObjectBuilder().add("@id", "visible"))))
+                .build();
+        when(catalogService.fetchAndFilterCatalog(any(), any(), any())).thenReturn(catalogs);
+
+        var response = controller().filter(request);
+
+        // a String, not a JsonArray: the JSON-LD interceptor of the filter context must not re-compact it
+        assertThat(response.getEntity()).isEqualTo(catalogs.toString());
+        assertThat(response.getMediaType().toString()).isEqualTo("application/json");
     }
 
     @Test
@@ -69,7 +84,7 @@ class VcCatalogFilterControllerTest {
         assertThatThrownBy(() -> controller().filter(request))
                 .isInstanceOf(NotAuthorizedException.class)
                 .hasMessage("The participant token could not be verified");
-        verifyNoInteractions(catalogService, transformerRegistry);
+        verifyNoInteractions(catalogService);
     }
 
     @Test
@@ -142,6 +157,6 @@ class VcCatalogFilterControllerTest {
     }
 
     private VcCatalogFilterController controller() {
-        return new VcCatalogFilterController(context, monitor, catalogService, identityService, transformerRegistry);
+        return new VcCatalogFilterController(context, monitor, catalogService, identityService);
     }
 }

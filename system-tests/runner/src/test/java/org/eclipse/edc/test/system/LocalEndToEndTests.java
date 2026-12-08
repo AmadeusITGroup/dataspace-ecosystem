@@ -821,13 +821,8 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
         private static final String SERVICE_LESS_DISTRIBUTION_ID = "urn:amadeus:platform:content-management:nevio:content-documents:contract-asyncapi-001";
 
         /**
-         * The control plane returns the catalog filter's reply (DSP 2025-1 compaction): the DSP 2025-1 and EDC dspace
-         * context terms are unprefixed, the other DCAT / Dublin Core terms keep their prefix.
-         */
-        private static final DistributionKeys CATALOG_FILTER_KEYS = new DistributionKeys("distribution", "accessService",
-                "dcat:accessURL", "dcat:mediaType", "conformsTo", "dct:modified", "dct:title", "dct:type", "format");
-        /**
-         * The federated catalog management v4 API compacts with the management/v2 context ({@code dcat:} / {@code dct:}).
+         * The federated catalog management v4 API compacts with the management/v2 context ({@code dcat:} / {@code dct:});
+         * the control plane returns the same JSON, without the datasets the participant may not see.
          */
         private static final DistributionKeys FEDERATED_CATALOG_KEYS = new DistributionKeys("dcat:distribution", "dcat:accessService",
                 "dcat:accessURL", "dcat:mediaType", "dct:conformsTo", "dct:modified", "dct:title", "dct:type", "dct:format");
@@ -835,7 +830,7 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
         @Test
         void participantCatalog_containsGeneratedAndCustomDistributions() {
             var datasets = queryParticipantDatasets(PROVIDER.did(), PROVIDER.controlPlaneCatalogFilterUrl());
-            assertDistributionSet(findDataset(datasets), CATALOG_FILTER_KEYS);
+            assertDistributionSet(findDataset(datasets), FEDERATED_CATALOG_KEYS);
         }
 
         @Test

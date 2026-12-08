@@ -282,44 +282,43 @@ means the default query). The path is DSE's own (`/v4/catalogs/request`), not th
 `/v4/catalogs/request`.
 
 The control plane forwards the query to the authority catalog filter, which queries the federated catalog and keeps
-only the datasets this participant may see. The response is the **catalog filter's reply as is** (status,
-`Content-Type`, body), not the federated catalog management v4 response: a JSON array of DSP 2025-1 catalogs,
-compacted with the DSP 2025-1 context, the EDC dspace context and the DSE prefixes.
+only the datasets this participant may see. The response is the **federated catalog management v4 reply** (same
+structure as the federated catalog query below), without the datasets this participant may not see; the control plane
+returns the catalog filter's reply as is (status, `Content-Type`, body).
 
 **Response (shortened):**
 
 ```json
 [
   {
-    "@id": "10363878-6cee-45d2-b57c-d476cc418619",
-    "@type": "Catalog",
-    "participantId": "did:web:provider-identityhub:api:did",
+    "@id": "6a91ff6f-c290-43a0-b4ca-d1a748166a60",
+    "@type": "dcat:Catalog",
+    "https://w3id.org/dspace/2025/1/participantId": { "@id": "did:web:provider-identityhub:api:did" },
     "edc:originator": "https://provider-controlplane:8282/api/dsp/2025-1",
-    "service": [ { "@id": "...", "@type": "DataService", "endpointDescription": "dspace:connector", "endpointURL": "https://provider-controlplane:8282/api/dsp/2025-1" } ],
-    "dataset": [
+    "dcat:service": { "@id": "...", "@type": "dcat:DataService", "dcat:endpointDescription": "dspace:connector", "dcat:endpointURL": "https://provider-controlplane:8282/api/dsp/2025-1" },
+    "dcat:dataset": [
       {
         "@id": "rest-api",
-        "@type": "Dataset",
-        "id": "rest-api",
-        "edc:name": "Test Asset REST",
-        "hasPolicy": [
-          {
-            "@id": "{{policyId}}",
-            "@type": "Offer",
-            "permission": [ { "action": "use", "constraint": [ { "leftOperand": "dse-policy:Membership", "operator": "eq", "rightOperand": "active" } ] } ]
-          }
-        ],
-        "distribution": [ { "@type": "Distribution", "format": "HttpData-PULL", "accessService": { "@id": "...", "@type": "DataService", "endpointURL": "..." } } ]
+        "@type": "dcat:Dataset",
+        "edc:id": "rest-api",
+        "http://www.w3.org/ns/odrl/2/hasPolicy": {
+          "@id": "{{policyId}}",
+          "@type": "http://www.w3.org/ns/odrl/2/Offer",
+          "http://www.w3.org/ns/odrl/2/permission": { "http://www.w3.org/ns/odrl/2/action": { "@id": "http://www.w3.org/ns/odrl/2/use" }, "http://www.w3.org/ns/odrl/2/constraint": { "...": "..." } }
+        },
+        "dcat:distribution": [ { "@type": "dcat:Distribution", "dct:format": { "@id": "HttpData-PULL" }, "dcat:accessService": { "@id": "...", "@type": "dcat:DataService", "dcat:endpointURL": "..." } } ]
       }
     ],
     "@context": [
-      "https://w3id.org/dspace/2025/1/context.jsonld",
-      "https://w3id.org/edc/dspace/v0.0.1",
+      "https://w3id.org/edc/connector/management/v2",
       { "dse": "https://w3id.org/dse/v0.0.1/ns/", "dse-policy": "https://w3id.org/dse/policy/", "prov": "http://www.w3.org/ns/prov#", "skos": "http://www.w3.org/2004/02/skos/core#", "adms": "http://www.w3.org/ns/adms#" }
     ]
   }
 ]
 ```
+
+A single value is an object rather than an array (e.g. a dataset with one offer has an object under
+`http://www.w3.org/ns/odrl/2/hasPolicy`).
 
 | Status | When |
 |---|---|
@@ -473,7 +472,7 @@ The following variables are commonly used in DSE requests:
 - `{{transferId}}`: Transfer process identifier
 - `{{providerDID}}`: Provider DID (e.g. `did:web:provider-identityhub:api:did`)
 - `{{contractAgreementId}}`: Contract agreement identifier
-- `{{policyId}}`: Policy (offer) ID extracted from the control-plane catalog response (`dataset[].hasPolicy[0].@id`)
+- `{{policyId}}`: Policy (offer) ID extracted from the control-plane catalog response (`dcat:dataset[].http://www.w3.org/ns/odrl/2/hasPolicy.@id`, the first entry when it is an array)
 
 ## See Also
 

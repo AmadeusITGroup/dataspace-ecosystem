@@ -2,6 +2,8 @@ package org.eclipse.edc.api;
 
 import com.sun.net.httpserver.HttpServer;
 import io.restassured.response.ValidatableResponse;
+import jakarta.json.JsonObject;
+import org.eclipse.edc.connector.controlplane.catalog.spi.Catalog;
 import org.eclipse.edc.jsonld.TitaniumJsonLd;
 import org.eclipse.edc.policy.engine.spi.PolicyEngine;
 import org.eclipse.edc.spi.iam.ClaimToken;
@@ -60,6 +62,7 @@ class VcCatalogFilterApiTest extends RestControllerTestBase {
     private final ServiceExtensionContext context = mock();
     private final IdentityService identityService = mock();
     private final AuthorityCatalogFilterDidResolver didResolver = mock();
+    private final TypeTransformerRegistry catalogTransformers = mock();
     private final AtomicReference<FederatedCatalogReply> federatedCatalogReply =
             new AtomicReference<>(new FederatedCatalogReply(200, "application/json", "[]"));
 
@@ -100,6 +103,22 @@ class VcCatalogFilterApiTest extends RestControllerTestBase {
                 .statusCode(200)
                 .contentType(JSON)
                 .body("size()", is(0));
+    }
+
+    @Test
+    void filter_returnsTheFederatedCatalogJsonUnchanged() {
+        // compacted as the federated catalog management v4 API does; the participant's own catalog is not filtered
+        var federatedCatalogJson = "[{\"@context\":{\"dcat\":\"http://www.w3.org/ns/dcat#\",\"dspace\":\"https://w3id.org/dspace/2025/1/\"}," +
+                "\"@id\":\"catalog-id\",\"@type\":\"dcat:Catalog\",\"dspace:participantId\":{\"@id\":\"" + PARTICIPANT_DID + "\"}," +
+                "\"dcat:dataset\":[{\"@id\":\"asset-1\",\"@type\":\"dcat:Dataset\"}]}]";
+        federatedCatalogReply.set(new FederatedCatalogReply(200, "application/json", federatedCatalogJson));
+        when(catalogTransformers.transform(any(JsonObject.class), eq(Catalog.class)))
+                .thenReturn(Result.success(Catalog.Builder.newInstance().id("catalog-id").participantId(PARTICIPANT_DID).build()));
+
+        var body = post(FILTER_REQUEST).statusCode(200).contentType(JSON).extract().body().asString();
+
+        // not re-compacted by the JSON-LD interceptor of the filter context
+        assertThat(body).isEqualTo(federatedCatalogJson);
     }
 
     @Test
@@ -203,8 +222,8 @@ class VcCatalogFilterApiTest extends RestControllerTestBase {
     protected Object controller() {
         when(context.getSetting("edc.participant.id", "default-participant")).thenReturn(PARTICIPANT_ID);
         var catalogService = new FederatedCatalogService(mock(PolicyEngine.class), monitor, didResolver,
-                mock(TypeTransformerRegistry.class), new TitaniumJsonLd(monitor), HttpClient.newHttpClient());
-        return new VcCatalogFilterController(context, monitor, catalogService, identityService, mock(TypeTransformerRegistry.class));
+                catalogTransformers, new TitaniumJsonLd(monitor), HttpClient.newHttpClient());
+        return new VcCatalogFilterController(context, monitor, catalogService, identityService);
     }
 
     @Override

@@ -26,11 +26,10 @@ import static org.awaitility.Awaitility.await;
 import static org.eclipse.dse.iam.policy.PolicyConstants.VISIBILITY_CREDENTIAL_TYPE;
 import static org.eclipse.edc.connector.controlplane.transfer.spi.types.TransferProcessStates.STARTED;
 import static org.eclipse.edc.jsonld.spi.JsonLdKeywords.CONTEXT;
+import static org.eclipse.edc.jsonld.spi.JsonLdKeywords.ID;
 import static org.eclipse.edc.jsonld.spi.JsonLdKeywords.TYPE;
 import static org.eclipse.edc.jsonld.spi.JsonLdKeywords.VALUE;
 import static org.eclipse.edc.jsonld.spi.Namespaces.DSPACE_2025_1_IRI;
-import static org.eclipse.edc.jsonld.spi.Namespaces.DSPACE_CONTEXT_2025_1;
-import static org.eclipse.edc.jsonld.spi.Namespaces.EDC_DSPACE_CONTEXT;
 
 public class AbstractEndToEndTests {
 
@@ -43,8 +42,9 @@ public class AbstractEndToEndTests {
     /**
      * Keys of the control-plane catalog response, the catalog filter's DSP 2025-1 compaction.
      */
-    protected static final String CATALOG_FILTER_PARTICIPANT_ID = "participantId";
-    protected static final String CATALOG_FILTER_DATASET = "dataset";
+    protected static final String CATALOG_FILTER_PARTICIPANT_ID = "https://w3id.org/dspace/2025/1/participantId";
+    protected static final String CATALOG_FILTER_DATASET = "dcat:dataset";
+    private static final String MANAGEMENT_CONTEXT_V2 = "https://w3id.org/edc/connector/management/v2";
     private static final String QUERY_ALL = """
             {
                 "@context": { "@vocab": "https://w3id.org/edc/v0.0.1/ns/" },
@@ -59,9 +59,9 @@ public class AbstractEndToEndTests {
      * Queries the control-plane catalog endpoint ({@code POST /v4/catalogs/request}) and returns the datasets of the
      * given participant's catalog as the control plane returns them, retrying until the crawler has cached the catalog.
      * <p>
-     * The control plane returns the authority catalog filter's reply as is: a JSON array of DSP 2025-1 catalogs compacted
-     * with the DSP 2025-1 and EDC dspace contexts ({@code @type: Catalog}, {@code participantId}, {@code dataset} with
-     * {@code Dataset} entries), not the federated catalog management v4 shape. The keys are read as returned.
+     * The control plane returns the federated catalog management v4 reply without the datasets the participant may not
+     * see: catalogs compacted with the management/v2 context ({@code @type: dcat:Catalog}, {@code dcat:dataset} with
+     * {@code dcat:Dataset} entries, the DSP 2025-1 {@code participantId} as an IRI node). The keys are read as returned.
      */
     protected List<JsonObject> queryParticipantDatasets(String participantDid, String controlPlaneCatalogUrl) {
         AtomicReference<List<JsonObject>> datasets = new AtomicReference<>();
@@ -69,22 +69,27 @@ public class AbstractEndToEndTests {
                 .pollInterval(TEST_POLL_INTERVAL)
                 .untilAsserted(() -> {
                     var catalog = queryControlPlaneCatalogs(controlPlaneCatalogUrl).stream()
-                            .filter(candidate -> participantDid.equals(candidate.getString(CATALOG_FILTER_PARTICIPANT_ID, null)))
+                            .filter(candidate -> participantDid.equals(participantId(candidate)))
                             .findFirst()
                             .orElseThrow(() -> new AssertionError("Failed to find Catalog for participant %s".formatted(participantDid)));
-                    var catalogDatasets = Optional.ofNullable(catalog.getJsonArray(CATALOG_FILTER_DATASET))
-                            .map(arr -> arr.stream().map(JsonValue::asJsonObject).toList())
+                    // a single dataset is compacted as an object, several as an array
+                    var catalogDatasets = Optional.ofNullable(catalog.get(CATALOG_FILTER_DATASET))
+                            .map(value -> value instanceof JsonArray arr ? arr.stream().map(JsonValue::asJsonObject).toList() : List.of(value.asJsonObject()))
                             .orElse(List.of());
-                    assertThat(catalogDatasets).allSatisfy(dataset -> assertThat(dataset.getString(TYPE, null)).isEqualTo("Dataset"));
+                    assertThat(catalogDatasets).allSatisfy(dataset -> assertThat(dataset.getString(TYPE, null)).isEqualTo("dcat:Dataset"));
                     datasets.set(catalogDatasets);
                 });
 
         return datasets.get();
     }
 
+    private static String participantId(JsonObject catalog) {
+        return catalog.get(CATALOG_FILTER_PARTICIPANT_ID) instanceof JsonObject node ? node.getString(ID, null) : null;
+    }
+
     /**
-     * The control-plane catalog response, checked to be the catalog filter's DSP 2025-1 compaction (each catalog has
-     * {@code @type: Catalog} and the DSP 2025-1 and EDC dspace contexts).
+     * The control-plane catalog response, checked to be the federated catalog management v4 compaction (each catalog has
+     * {@code @type: dcat:Catalog} and the management/v2 context).
      */
     private static List<JsonObject> queryControlPlaneCatalogs(String controlPlaneCatalogUrl) {
         var body = given()
@@ -103,9 +108,9 @@ public class AbstractEndToEndTests {
             catalogs = reader.readArray().stream().map(JsonValue::asJsonObject).toList();
         }
         assertThat(catalogs).allSatisfy(catalog -> {
-            assertThat(catalog.getString(TYPE, null)).isEqualTo("Catalog");
+            assertThat(catalog.getString(TYPE, null)).isEqualTo("dcat:Catalog");
             assertThat(catalog.get(CONTEXT)).isInstanceOf(JsonArray.class);
-            assertThat(catalog.getJsonArray(CONTEXT)).contains(Json.createValue(DSPACE_CONTEXT_2025_1), Json.createValue(EDC_DSPACE_CONTEXT));
+            assertThat(catalog.getJsonArray(CONTEXT)).contains(Json.createValue(MANAGEMENT_CONTEXT_V2));
         });
         return catalogs;
     }
