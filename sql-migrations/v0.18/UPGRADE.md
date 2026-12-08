@@ -4,12 +4,12 @@ DSE moves from EDC Connector 0.16.1 / IdentityHub 0.16.0 to **EDC 0.18.1** (Conn
 
 ## Upgrade order
 1. **Back up** the participant databases (consumer / provider), the authority database and the vault secret `<participant>-aes` of every IdentityHub, IssuerService and telemetry-agent.
-2. **Run the SQL migration while 0.7.x is still running.** The scripts are additive and idempotent, and 0.7.x keeps working on the migrated schema:
+2. **Run the SQL migration while 0.7.x is still running**, with `apply-migrations.sh` below or, in the deployment repository, with the db-init Job in migration mode (`initJobs.db.isMigration` + `migrationFile`), which applies the same scripts. The scripts are additive and idempotent, and 0.7.x keeps working on the migrated schema:
    ```bash
    ./apply-migrations.sh --host <db-host> --port <port> --user <superuser> --pass <password>
    # participant-migration.sql -> consumerdb, providerdb ; authority-migration.sql -> authoritydb
    ```
-3. **Roll out the new images together with the new charts and configuration.** Swapping images alone is not an upgrade (see "Configuration changes"). Where the DIDs lose their port, continue at once with "DIDs without port: re-onboard the participants" below: its step 1b re-keys the control-plane data, before the credentials are requested again (step 2).
+3. **Roll out the new images together with the new charts and configuration.** Swapping images alone is not an upgrade (see "Configuration changes"). Where the DIDs lose their port, continue at once with "DIDs without port: re-onboard the participants" below: its step 1b re-keys the control-plane data, before the credentials are requested again (step 2). Skip this when the DIDs were already migrated on 0.7.x by the deployment repository's one-time DID-migration Job: re-onboarding again creates duplicate credentials of the same type.
 4. Verify the following:
    - no `SEVERE` / `EdcException` in the control plane, data plane, IdentityHub and IssuerService logs;
    - existing agreements and transfers are readable;
@@ -21,7 +21,7 @@ The data-plane tables `edc_accesstokendata` and `edc_data_plane` are **not** in 
 The upstream CEL store and task store SQL modules (`cel-expression-schema`, `edc_tasks`) are not on any DSE runtime classpath, so those schema changes do not apply here. The IdentityHub `credentials-schema.sql` is unchanged between 0.16 and 0.18.1 apart from a comment.
 
 ## Rollback
-Redeploy the 0.7.x images **and** the 0.7.x charts / configuration. The schema needs no DB step: the new columns and tables are ignored by 0.7.x (`rollback.sql` is documentation only). The new configuration below cannot be used with the old images, because 0.16.1 only reads the `edc.iam.trusted-issuer` prefix. The 0.7.x configuration also brings back the old DIDs (with port), so agreements negotiated with the new DIDs cannot be used after the rollback. The data needs up to two DB steps, right before redeploying the old images (after the DID document services, see below, if they were synced):
+Redeploy the 0.7.x images **and** the 0.7.x charts / configuration. The schema needs no DB step: the new columns and tables are ignored by 0.7.x (`rollback.sql` is documentation only). The new configuration below cannot be used with the old images, because 0.16.1 only reads the `edc.iam.trusted-issuer` prefix. The 0.7.x configuration also brings back the old DIDs (with port), so agreements negotiated with the new DIDs cannot be used after the rollback. The data needs up to two DB steps, right before redeploying the old images (after the DID document services, see below, if they were synced). They apply only when the DIDs were re-keyed as part of this upgrade; when the deployment repository's DID-migration Job already migrated them on 0.7.x, the DIDs are not part of this upgrade and these two steps do not apply:
 - if the control-plane data was re-keyed (re-onboarding step 1b), run `participant-rekey-did-rollback.sql` on each participant database, with the same `old_did` / `new_did` and the same `psql` call as in step 1b (`-f participant-rekey-did-rollback.sql`). 0.7.x serves only the rows keyed by the old DID. The script moves every row keyed by the new DID back, including those created on 0.18.1, and a second run reports `0` rows. The fallback is the participant database backup of "Upgrade order" step 1, which loses what was created since;
 - if the old holders and attestations were already deleted (re-onboarding step 2b), restore the authority database backup of "Upgrade order" step 1, because 0.7.x needs them.
 
@@ -33,6 +33,8 @@ Also when rolling back:
 - After the authority database restore, the IdentityHubs set the credentials issued on 0.18.1 to `ERROR` (their status list is gone). This is harmless: 0.7.x uses the old credentials, and a re-upgrade requests new ones (re-onboarding step 2).
 
 ## DIDs without port: re-onboard the participants
+> **Skip this section when the DIDs were already migrated on 0.7.x** by the deployment repository's one-time DID-migration Job (re-key, credential re-issue, archive and delete of the old-DID credentials). Running it again re-onboards a second time and creates duplicate credentials of the same type, which break the DCP presentation check (federated catalog crawl `401`).
+
 Every DID with a port changes: `did:web:<p>-identityhub%3A8383:api:did` becomes `did:web:<p>-identityhub:api:did` (chart default, system tests, and the CLE ArgoCD deployments, which set this format in `global.identityHub.didWebUrl`). The DID is the participant identity: participant context id, `edc.participant.id`, STS client id, vault aliases (`<DID>-sts-client-secret`, `<DID>#my-key`), holder id and credential subject. Existing participants are therefore re-onboarded:
 1. Deploy every component of the authority and of the participants with the new DIDs (`global.identityHub.didWebUrl`, `global.authority.didWebUrl`, `edc.iam.trustedissuer.authority.id`, ...) and the new service URLs below. At startup the IdentityHub creates the participant context and the DID document of the new DID. The old participant context is no longer used.
 
