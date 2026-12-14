@@ -52,6 +52,7 @@ public class PolicyEvaluationExtension implements ServiceExtension {
         policyConstants = new PolicyConstants(namespaceConfig);
         registerNamespaces();
         registerFunctions();
+        registerPreValidators();
         registerBindings();
     }
 
@@ -74,6 +75,14 @@ public class PolicyEvaluationExtension implements ServiceExtension {
         policyEngine.registerFunction(ContractNegotiationPolicyContext.class, Permission.class, new CatalogDiscoveryConstraintFunction<>(policyConstants));
         policyEngine.registerFunction(TransferProcessPolicyContext.class, Permission.class, new CatalogDiscoveryConstraintFunction<>(policyConstants));
         policyEngine.registerFunction(CatalogDiscoveryPolicyContext.class, Permission.class, new CatalogDiscoveryConstraintFunction<>(policyConstants));
+    }
+
+    // Also on CatalogPolicyContext so that direct DSP catalog requests do not list non-public offers to public participants.
+    private void registerPreValidators() {
+        policyEngine.registerPreValidator(CatalogPolicyContext.class, new PublicAccessPreValidator<>(policyConstants));
+        policyEngine.registerPreValidator(CatalogDiscoveryPolicyContext.class, new PublicAccessPreValidator<>(policyConstants));
+        policyEngine.registerPreValidator(ContractNegotiationPolicyContext.class, new PublicAccessPreValidator<>(policyConstants));
+        policyEngine.registerPreValidator(TransferProcessPolicyContext.class, new PublicAccessPreValidator<>(policyConstants));
     }
 
     private void registerBindings() {

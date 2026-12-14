@@ -11,14 +11,19 @@ public class PolicyConstants {
     public static final String GENERIC_CLAIM_CONSTRAINT = "GenericClaim";
     public static final String RESTRICTED_CATALOG_DISCOVERY_CONSTRAINT = "RestrictedDiscoveryClaim";
 
+    public static final String ACCESS_TYPE_CLAIM = "accessType";
+    public static final String PUBLIC_ACCESS_TYPE = "public";
+
     private final String dseMembershipConstraint;
     private final String dseGenericClaimConstraint;
     private final String dseRestrictedCatalogDiscoveryConstraint;
+    private final String dseAccessTypeConstraint;
 
     public PolicyConstants(DseNamespaceConfig config) {
         this.dseMembershipConstraint = config.dsePolicyNamespace() + MEMBERSHIP_CONSTRAINT;
         this.dseGenericClaimConstraint = config.dsePolicyNamespace() + GENERIC_CLAIM_CONSTRAINT;
         this.dseRestrictedCatalogDiscoveryConstraint = config.dsePolicyNamespace() + RESTRICTED_CATALOG_DISCOVERY_CONSTRAINT;
+        this.dseAccessTypeConstraint = "%s.$.%s.%s".formatted(dseGenericClaimConstraint, MEMBERSHIP_CREDENTIAL_TYPE, ACCESS_TYPE_CLAIM);
     }
 
     public String getDseMembershipConstraint() {
@@ -31,5 +36,12 @@ public class PolicyConstants {
 
     public String getDseRestrictedCatalogDiscoveryConstraint() {
         return dseRestrictedCatalogDiscoveryConstraint;
+    }
+
+    /**
+     * Left operand of the GenericClaim constraint that opts an offer in for public participants.
+     */
+    public String getDseAccessTypeConstraint() {
+        return dseAccessTypeConstraint;
     }
 }

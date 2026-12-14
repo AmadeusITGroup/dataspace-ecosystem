@@ -77,6 +77,23 @@ abstract class AbstractParticipant extends AbstractEntity {
     }
 
     protected void createEntry(String assetId, String name, String description, Map<String, Object> dataAddressProps, JsonObject... additionalConstraints) {
+        var policy = createMembershipPolicyDefinition(additionalConstraints);
+        createAssetWithContractDefinition(assetId, name, description, dataAddressProps, policy, policy);
+    }
+
+    /**
+     * Like {@link #createEntry}, but with distinct access and contract policies, each requiring an active membership
+     * plus the given constraints.
+     */
+    protected void createEntryWithSeparatePolicies(String assetId, String name, String description, Map<String, Object> dataAddressProps,
+                                                   List<JsonObject> accessConstraints, List<JsonObject> contractConstraints) {
+        createAssetWithContractDefinition(assetId, name, description, dataAddressProps,
+                createMembershipPolicyDefinition(accessConstraints.toArray(JsonObject[]::new)),
+                createMembershipPolicyDefinition(contractConstraints.toArray(JsonObject[]::new)));
+    }
+
+    private void createAssetWithContractDefinition(String assetId, String name, String description, Map<String, Object> dataAddressProps,
+                                                   String accessPolicyId, String contractPolicyId) {
         // Build the asset body directly (rather than via the EDC client helper) so it can carry a
         // whitelisted dcat:theme category - the control-plane now rejects an asset created without
         // one (PSMP-9102). A single default category keeps every basic test asset valid without
@@ -108,13 +125,16 @@ abstract class AbstractParticipant extends AbstractEntity {
                 .contentType(JSON)
                 .extract().jsonPath().getString(ID);
 
+        participantClient().createContractDefinition(assetId_, UUID.randomUUID().toString(), accessPolicyId, contractPolicyId);
+    }
+
+    private String createMembershipPolicyDefinition(JsonObject... additionalConstraints) {
         var constraints = new ArrayList<JsonObject>();
         constraints.add(atomicConstraint("%s:%s".formatted(DSE_POLICY_PREFIX, MEMBERSHIP_CONSTRAINT), "odrl:eq", "active"));
         constraints.addAll(Arrays.asList(additionalConstraints));
 
         var permissions = constraints.stream().map(this::createPermission).toList();
-        var policy = createPolicyDefinition(PolicyFixtures.policy(permissions));
-        participantClient().createContractDefinition(assetId_, UUID.randomUUID().toString(), policy, policy);
+        return createPolicyDefinition(PolicyFixtures.policy(permissions));
     }
 
     /**

@@ -23,6 +23,8 @@ import java.util.function.Predicate;
 import static io.restassured.RestAssured.given;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.eclipse.dse.iam.policy.PolicyConstants.ACCESS_TYPE_CLAIM;
+import static org.eclipse.dse.iam.policy.PolicyConstants.MEMBERSHIP_CREDENTIAL_TYPE;
 import static org.eclipse.dse.iam.policy.PolicyConstants.VISIBILITY_CREDENTIAL_TYPE;
 import static org.eclipse.edc.connector.controlplane.transfer.spi.types.TransferProcessStates.STARTED;
 import static org.eclipse.edc.jsonld.spi.JsonLdKeywords.CONTEXT;
@@ -217,6 +219,24 @@ public class AbstractEndToEndTests {
 
     protected static void getVisibilityCredential(AbstractEntity participant) {
         await().atMost(TEST_TIMEOUT).untilAsserted(() -> assertVisibilityCredentialPresent(participant));
+    }
+
+    /**
+     * Waits until the participant holds exactly one Membership VC, with the given {@code accessType} claim.
+     */
+    protected static void awaitMembershipAccessType(AbstractEntity participant, String accessType) {
+        await().atMost(TEST_TIMEOUT).untilAsserted(() -> {
+            var memberships = participant.getCredentials(MAPPER).stream()
+                    .map(container -> container.getJsonObject("verifiableCredential").getJsonObject("credential"))
+                    .filter(candidate -> candidate.getJsonArray("type").contains(Json.createValue(MEMBERSHIP_CREDENTIAL_TYPE)))
+                    .toList();
+            assertThat(memberships).hasSize(1);
+            var subjectValue = memberships.get(0).get("credentialSubject");
+            var credentialSubject = subjectValue instanceof JsonArray subjectArray
+                    ? subjectArray.getJsonObject(0)
+                    : (JsonObject) subjectValue;
+            assertThat(credentialSubject.getString(ACCESS_TYPE_CLAIM, null)).isEqualTo(accessType);
+        });
     }
 
     private static void assertCredentialsPresent(AbstractEntity participant) throws Exception {

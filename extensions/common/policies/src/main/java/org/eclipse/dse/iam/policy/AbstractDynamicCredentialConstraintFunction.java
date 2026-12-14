@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.eclipse.dse.iam.policy.CatalogDiscoveryPolicyContext.CATALOG_DISCOVERY_SCOPE;
+import static org.eclipse.dse.iam.policy.PolicyConstants.PUBLIC_ACCESS_TYPE;
 import static org.eclipse.edc.connector.controlplane.catalog.spi.policy.CatalogPolicyContext.CATALOG_SCOPE;
 
 public abstract class AbstractDynamicCredentialConstraintFunction<C extends ParticipantAgentPolicyContext> implements DynamicAtomicConstraintRuleFunction<Permission, C> {
@@ -21,6 +22,7 @@ public abstract class AbstractDynamicCredentialConstraintFunction<C extends Part
     protected static final Collection<Operator> EQUALITY_OPERATORS = List.of(Operator.EQ, Operator.NEQ);
     private static final Set<String> VISIBILITY_BYPASS_SCOPES = Set.of(CATALOG_SCOPE, CATALOG_DISCOVERY_SCOPE);
     private final VisibilityCredentialValidator visibilityCredentialValidator = new VisibilityCredentialValidator();
+    private final AccessTypeResolver accessTypeResolver = new AccessTypeResolver();
 
     protected boolean canBypassWithAllVisibility(C context) {
         if (!VISIBILITY_BYPASS_SCOPES.contains(context.scope())) {
@@ -29,6 +31,18 @@ public abstract class AbstractDynamicCredentialConstraintFunction<C extends Part
         return getCredentialList(context.participantAgent())
                 .map(visibilityCredentialValidator::hasAllVisibility)
                 .orElse(failure -> false);
+    }
+
+    /**
+     * Private participants always satisfy the public opt-in constraint ({@code accessType eq public}), in every scope, so
+     * that opting an offer in for public participants does not hide it from private ones. Any other constraint, including
+     * other access type expressions, is evaluated normally.
+     */
+    protected boolean canBypassAccessTypeConstraint(Object leftOperand, Operator operator, Object rightOperand, String accessTypeConstraint, C context) {
+        return accessTypeConstraint.equals(leftOperand) &&
+                operator == Operator.EQ &&
+                PUBLIC_ACCESS_TYPE.equals(rightOperand) &&
+                !accessTypeResolver.isPublic(context.participantAgent());
     }
 
     protected boolean checkOperator(Operator actual, PolicyContext context, Collection<Operator> expectedOperators) {

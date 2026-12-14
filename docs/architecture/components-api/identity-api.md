@@ -120,6 +120,11 @@ Content-Type: application/json
             "input": "membership_start_date",
             "output": "credentialSubject.membership.since",
             "required": "true"
+        },
+        {
+            "input": "accessType",
+            "output": "credentialSubject.accessType",
+            "required": "false"
         }
     ],
     "rules": []

@@ -17,6 +17,7 @@ import org.eclipse.edc.issuerservice.api.admin.holder.v1.unstable.model.HolderDt
 import org.eclipse.edc.issuerservice.spi.issuance.model.MappingDefinition;
 import org.eclipse.edc.jsonld.spi.JsonLd;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -211,6 +212,7 @@ abstract class AbstractAuthority extends AbstractEntity {
                 .mapping(new MappingDefinition("membership_type", "credentialSubject.membership.membershipType", true))
                 .mapping(new MappingDefinition("membership_start_date", "credentialSubject.membership.since", true))
                 .mapping(new MappingDefinition("companySegment", "credentialSubject.companySegment", false))
+                .mapping(new MappingDefinition("accessType", "credentialSubject.accessType", false))
                 .build();
 
         given()
@@ -281,16 +283,36 @@ abstract class AbstractAuthority extends AbstractEntity {
     }
 
     private void createParticipantMembershipAttestation(String name, String did) {
-        var dto = new MembershipAttestationDto(did, name, did, "FullMember", Map.of("companySegment", "Airlines"));
         given()
                 .baseUri(issuerServiceAdminUrl())
-                .body(dto)
+                .body(membershipAttestation(name, did, Map.of()))
                 .contentType(JSON)
                 .when()
                 .post("/v1beta/participants/%s/attestation-membership".formatted(did()))
                 .then()
                 .statusCode(isStatus2xxOrConflict());
 
+    }
+
+    /**
+     * Sets the {@code accessType} property of the participant's membership attestation, issued in the next Membership VC.
+     */
+    public void updateParticipantMembershipAccessType(String name, String did, String accessType) {
+        given()
+                .baseUri(issuerServiceAdminUrl())
+                .body(membershipAttestation(name, did, Map.of("accessType", accessType)))
+                .contentType(JSON)
+                .when()
+                .put("/v1beta/participants/%s/attestation-membership".formatted(did()))
+                .then()
+                .statusCode(isStatus2xx());
+    }
+
+    // The update endpoint replaces the whole properties blob, so both create and update start from the same defaults.
+    private static MembershipAttestationDto membershipAttestation(String name, String did, Map<String, Object> extraProperties) {
+        var properties = new HashMap<String, Object>(Map.of("companySegment", "Airlines"));
+        properties.putAll(extraProperties);
+        return new MembershipAttestationDto(did, name, did, "FullMember", properties);
     }
 
     private void createParticipantDomainAttestation(String did) {

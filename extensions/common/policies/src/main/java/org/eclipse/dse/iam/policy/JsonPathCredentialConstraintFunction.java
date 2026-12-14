@@ -32,6 +32,10 @@ public class JsonPathCredentialConstraintFunction<C extends ParticipantAgentPoli
             return true;
         }
 
+        if (canBypassAccessTypeConstraint(leftOperand, operator, rightOperand, policyConstants.getDseAccessTypeConstraint(), policyContext)) {
+            return true;
+        }
+
         if (!checkOperator(operator, policyContext, SUPPORTED_OPERATORS)) {
             return false;
         }

@@ -2,6 +2,7 @@ package org.eclipse.edc.test.system;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonValue;
@@ -29,7 +30,11 @@ abstract class AbstractEntity {
     protected abstract String identityHubIdentityUrl();
 
     public void requestCredential(String issuerDid, String credentialType, String credentialDefinitionId) {
-        var dto = new CredentialRequestDto(issuerDid, did() + credentialType, List.of(
+        requestCredential(issuerDid, credentialType, credentialDefinitionId, did() + credentialType);
+    }
+
+    public void requestCredential(String issuerDid, String credentialType, String credentialDefinitionId, String holderPid) {
+        var dto = new CredentialRequestDto(issuerDid, holderPid, List.of(
                 new CredentialDescriptor(CredentialProfile.DCP_PROFILE_VC11, credentialType, credentialDefinitionId)));
         given()
                 .baseUri(identityHubIdentityUrl())
@@ -39,6 +44,22 @@ abstract class AbstractEntity {
                 .post("/v1beta/participants/%s/credentials/request".formatted(did()))
                 .then()
                 .statusCode(isStatus2xxOrConflict());
+    }
+
+    /**
+     * Deletes from the identity hub every stored credential of the given type.
+     */
+    public void deleteCredentials(ObjectMapper mapper, String credentialType) throws JsonProcessingException {
+        getCredentials(mapper).stream()
+                .filter(resource -> resource.getJsonObject("verifiableCredential").getJsonObject("credential")
+                        .getJsonArray("type").contains(Json.createValue(credentialType)))
+                .map(resource -> resource.getString("id"))
+                .forEach(credentialId -> given()
+                        .baseUri(identityHubIdentityUrl())
+                        .when()
+                        .delete("/v1beta/participants/%s/credentials/%s".formatted(did(), credentialId))
+                        .then()
+                        .statusCode(isStatus2xx()));
     }
 
     public List<JsonObject> getCredentials(ObjectMapper mapper) throws JsonProcessingException {

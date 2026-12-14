@@ -14,6 +14,10 @@ public class LocalProvider extends AbstractParticipant {
     public static final String OAUTH2_CLIENT_SECRET = "supersecret";
     public static final String ASSET_ID_REST_API_ROUTE_DOMAIN_RESTRICTED = "rest-api-route-domain-restricted";
     public static final String ASSET_ID_REST_API_TRAVEL_DOMAIN_RESTRICTED = "rest-api-travel-domain-restricted";
+    // the only asset whose policy opts in for public participants
+    public static final String ASSET_ID_PUBLIC_REST_API = "rest-api-public";
+    // opted in only in the access policy: visible in the direct catalog but rejected when negotiating the contract policy
+    public static final String ASSET_ID_PUBLIC_ACCESS_POLICY_ONLY = "rest-api-public-access-policy-only";
     public static final String ASSET_ID_ORDER_CREATED_EVENT =
             "urn:amadeus:platform:content-management:nevio:content-definitions:order-created-event";
     public static final String ASSET_ID_ORDER_CREATED_EVENT_V1 =

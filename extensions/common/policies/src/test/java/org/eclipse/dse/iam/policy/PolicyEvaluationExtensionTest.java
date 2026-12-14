@@ -19,6 +19,9 @@
 
 package org.eclipse.dse.iam.policy;
 
+import org.eclipse.edc.connector.controlplane.catalog.spi.policy.CatalogPolicyContext;
+import org.eclipse.edc.connector.controlplane.contract.spi.policy.ContractNegotiationPolicyContext;
+import org.eclipse.edc.connector.controlplane.contract.spi.policy.TransferProcessPolicyContext;
 import org.eclipse.edc.dse.common.DseNamespaceConfig;
 import org.eclipse.edc.jsonld.spi.JsonLd;
 import org.eclipse.edc.junit.extensions.DependencyInjectionExtension;
@@ -31,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -85,5 +89,15 @@ class PolicyEvaluationExtensionTest {
         // If the config wasn't injected, this would throw NullPointerException
         // The fact that it completes means injection is working
         verify(jsonLdService).registerNamespace(eq("dse-policy"), eq("https://w3id.org/dse/policy/"));
+    }
+
+    @Test
+    void shouldRegisterPublicAccessPreValidator_onCatalogDiscoveryNegotiationAndTransfer(ServiceExtensionContext context, PolicyEvaluationExtension extension) {
+        extension.initialize(context);
+
+        verify(policyEngine).registerPreValidator(eq(CatalogPolicyContext.class), isA(PublicAccessPreValidator.class));
+        verify(policyEngine).registerPreValidator(eq(CatalogDiscoveryPolicyContext.class), isA(PublicAccessPreValidator.class));
+        verify(policyEngine).registerPreValidator(eq(ContractNegotiationPolicyContext.class), isA(PublicAccessPreValidator.class));
+        verify(policyEngine).registerPreValidator(eq(TransferProcessPolicyContext.class), isA(PublicAccessPreValidator.class));
     }
 }

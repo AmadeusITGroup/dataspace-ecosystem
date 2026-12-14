@@ -99,6 +99,50 @@ Similar to `JsonPathCredentialConstraintFunction` but specifically for catalog d
 - **Use Case**: Implementing visibility rules for catalog discovery
 - **Special Parsing**: Handles various array string formats including `['value1', 'value2']`
 
+## Public Access
+
+Participants are **private** by default. A participant is **public** only when its `MembershipCredential` subject holds
+`accessType = public` (the `accessType` property of the membership attestation, mapped to `credentialSubject.accessType`
+by the Membership credential definition).
+
+Offers are hidden from public participants unless their policy opts in with:
+
+```json
+{
+  "leftOperand": "dse-policy:GenericClaim.$.MembershipCredential.accessType",
+  "operator": "eq",
+  "rightOperand": "public"
+}
+```
+
+- `PublicAccessPreValidator` is registered as a pre-validator on `catalog`, `catalog.discovery`, `contract.negotiation`
+  and `transfer.process`. It sees the whole, unfiltered policy, so a public participant is rejected unless the opt-in
+  constraint is present (also nested in `and`/`or`/`xone`, see the rules below), whatever the policy type. Registering it on `catalog` also
+  hides non-public offers from public participants requesting a provider's DSP catalog directly.
+- `JsonPathCredentialConstraintFunction` always satisfies the opt-in constraint (exactly `accessType eq public`) for
+  private participants, so opting an offer in does not hide it from them. Any other constraint, including other
+  `accessType` expressions, is evaluated normally for everybody.
+
+Rules for providers:
+
+- Put the opt-in in **both** the access policy and the contract policy. EDC evaluates the access policy for direct DSP
+  catalog requests and as the first step of a negotiation, and the contract policy in the catalog filter, in the second
+  step of the negotiation and in the transfer. DSE uses the same policy for both.
+- Combine the opt-in with the other constraints with AND (the default between constraints, or `and`). Since private
+  participants always satisfy it, inside `or` it makes the other constraints irrelevant, and it must not be used inside
+  `xone`, where it inverts their result.
+- Only permissions count: an opt-in in a prohibition or an obligation does not make the offer public.
+
+Rollout and operations:
+
+- Each environment's authority must add the mapping `accessType` -> `credentialSubject.accessType` (not required) to
+  its Membership credential definition. A participant becomes public once its membership attestation holds
+  `accessType = public` and a new Membership VC is issued; VCs without the claim stay private.
+- Turning a public participant into a private one requires deleting or revoking its old Membership VC, otherwise the
+  public one keeps being presented.
+- Transfers already started are not stopped when a participant becomes public: the policy monitor context carries no
+  participant agent, so the pre-validator is not registered there.
+
 ## How It Works
 
 ### Request Flow

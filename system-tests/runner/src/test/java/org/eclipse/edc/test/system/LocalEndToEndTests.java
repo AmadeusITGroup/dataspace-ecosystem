@@ -69,15 +69,20 @@ import static io.restassured.http.ContentType.JSON;
 import static jakarta.ws.rs.core.Response.Status.INTERNAL_SERVER_ERROR;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.eclipse.dse.iam.policy.PolicyConstants.ACCESS_TYPE_CLAIM;
 import static org.eclipse.dse.iam.policy.PolicyConstants.DOMAIN_CREDENTIAL_TYPE;
 import static org.eclipse.dse.iam.policy.PolicyConstants.GENERIC_CLAIM_CONSTRAINT;
 import static org.eclipse.dse.iam.policy.PolicyConstants.MEMBERSHIP_CREDENTIAL_TYPE;
+import static org.eclipse.dse.iam.policy.PolicyConstants.PUBLIC_ACCESS_TYPE;
 import static org.eclipse.dse.iam.policy.PolicyConstants.RESTRICTED_CATALOG_DISCOVERY_CONSTRAINT;
 import static org.eclipse.dse.iam.policy.PolicyConstants.VISIBILITY_CREDENTIAL_TYPE;
 import static org.eclipse.edc.connector.controlplane.test.system.utils.PolicyFixtures.atomicConstraint;
 import static org.eclipse.edc.connector.controlplane.transfer.spi.types.TransferProcessStates.TERMINATED;
 import static org.eclipse.edc.jsonld.spi.JsonLdKeywords.ID;
 import static org.eclipse.edc.jsonld.spi.JsonLdKeywords.VALUE;
+import static org.eclipse.edc.jsonld.spi.PropertyAndTypeNames.ODRL_ASSIGNER_ATTRIBUTE;
+import static org.eclipse.edc.jsonld.spi.PropertyAndTypeNames.ODRL_POLICY_ATTRIBUTE;
+import static org.eclipse.edc.jsonld.spi.PropertyAndTypeNames.ODRL_TARGET_ATTRIBUTE;
 import static org.eclipse.edc.spi.constants.CoreConstants.EDC_NAMESPACE;
 import static org.eclipse.edc.test.system.AbstractAuthority.DOMAIN_ROUTE;
 import static org.eclipse.edc.test.system.AbstractAuthority.DOMAIN_TRAVEL;
@@ -89,6 +94,8 @@ import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_DCAT_GAMMA;
 import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_FAILURE_REST_API;
 import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_ORDER_CREATED_EVENT;
 import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_ORDER_CREATED_EVENT_V1;
+import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_PUBLIC_ACCESS_POLICY_ONLY;
+import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_PUBLIC_REST_API;
 import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_REST_20_SEC_API;
 import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_REST_API;
 import static org.eclipse.edc.test.system.LocalProvider.ASSET_ID_REST_API_DOMAIN;
@@ -432,6 +439,18 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
                 "proxyQueryParams", Boolean.TRUE.toString()
         ), restrictedDiscoveryClaimConstraint(DOMAIN_CREDENTIAL_TYPE, "domain", "odrl:eq", DOMAIN_TRAVEL));
 
+        PROVIDER.createEntry(ASSET_ID_PUBLIC_REST_API, "Public REST API", "a REST API opted in for public participants", Map.of(
+                "type", "HttpData",
+                "baseUrl", "http://provider-backend:8080/api/provider/data",
+                "proxyQueryParams", Boolean.TRUE.toString()
+        ), genericClaimConstraint(MEMBERSHIP_CREDENTIAL_TYPE, ACCESS_TYPE_CLAIM, "odrl:eq", PUBLIC_ACCESS_TYPE));
+
+        PROVIDER.createEntryWithSeparatePolicies(ASSET_ID_PUBLIC_ACCESS_POLICY_ONLY, "Public access policy only", "a REST API opted in only in its access policy", Map.of(
+                "type", "HttpData",
+                "baseUrl", "http://provider-backend:8080/api/provider/data",
+                "proxyQueryParams", Boolean.TRUE.toString()
+        ), List.of(genericClaimConstraint(MEMBERSHIP_CREDENTIAL_TYPE, ACCESS_TYPE_CLAIM, "odrl:eq", PUBLIC_ACCESS_TYPE)), List.of());
+
         // Azure Blob Storage asset
         // Store the Azure storage account key in vault under two aliases:
         // 1. "<accountName>" -- used by DataSourceFactory/DataSinkFactory via DataAddress.keyName
@@ -655,6 +674,8 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
                     ASSET_ID_FAILURE_REST_API,
                     ASSET_ID_REST_API_ROUTE_DOMAIN_RESTRICTED,
                     ASSET_ID_REST_API_TRAVEL_DOMAIN_RESTRICTED,
+                    ASSET_ID_PUBLIC_REST_API,
+                    ASSET_ID_PUBLIC_ACCESS_POLICY_ONLY,
                     ASSET_ID_AZURE_BLOB,
                     ASSET_ID_DCAT_ALPHA,
                     ASSET_ID_DCAT_BETA,
@@ -1998,6 +2019,120 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
                     .then()
                     .log().ifError()
                     .statusCode(404);
+        }
+    }
+
+    @Nested
+    @Order(0)
+    class PublicAccessTest {
+
+        private static final String PRIVATE_ACCESS_TYPE = "private";
+
+        @Test
+        void publicConsumer_shouldOnlyAccessPublicOffer_untilItBecomesPrivate() throws JsonProcessingException {
+            // taken while still private: a public participant cannot find them in any catalog
+            var privateOffer = offerFor(ASSET_ID_REST_API);
+            var privateNegotiationId = CONSUMER.participantClient().initContractNegotiation(PROVIDER.participantClient(), privateOffer);
+            assertNegotiationEndsIn(privateNegotiationId, ContractNegotiationStates.FINALIZED);
+            var privateAgreementId = contractAgreementId(privateNegotiationId);
+
+            replaceMembershipCredential(CONSUMER, PUBLIC_ACCESS_TYPE);
+            try {
+                await().atMost(TEST_TIMEOUT).untilAsserted(() ->
+                        assertThat(queryParticipantDatasets(PROVIDER.did(), CONSUMER.controlPlaneCatalogFilterUrl()))
+                                .extracting(dataset -> dataset.getString(ID))
+                                .containsExactly(ASSET_ID_PUBLIC_REST_API));
+                // the direct catalog evaluates the access policy, the filter the contract policy
+                await().atMost(TEST_TIMEOUT).untilAsserted(() ->
+                        assertThat(directCatalogAssetIds()).containsExactlyInAnyOrder(ASSET_ID_PUBLIC_REST_API, ASSET_ID_PUBLIC_ACCESS_POLICY_ONLY));
+                assertNegotiationEndsIn(CONSUMER.participantClient().initContractNegotiation(PROVIDER.participantClient(), ASSET_ID_PUBLIC_REST_API),
+                        ContractNegotiationStates.FINALIZED);
+                // rejected on the access policy (catalog context)
+                assertNegotiationEndsIn(CONSUMER.participantClient().initContractNegotiation(PROVIDER.participantClient(), privateOffer),
+                        ContractNegotiationStates.TERMINATED);
+                // rejected on the contract policy (negotiation context)
+                assertNegotiationEndsIn(CONSUMER.participantClient().initContractNegotiation(PROVIDER.participantClient(), ASSET_ID_PUBLIC_ACCESS_POLICY_ONLY),
+                        ContractNegotiationStates.TERMINATED);
+                // rejected on the agreement policy (transfer context)
+                var transferId = startPullTransfer(privateAgreementId);
+                await().atMost(TEST_TIMEOUT).untilAsserted(() ->
+                        assertThat(CONSUMER.participantClient().getTransferProcessState(transferId)).isEqualTo(TERMINATED.name()));
+            } finally {
+                replaceMembershipCredential(CONSUMER, PRIVATE_ACCESS_TYPE);
+            }
+
+            await().atMost(TEST_TIMEOUT).untilAsserted(() ->
+                    assertThat(queryParticipantDatasets(PROVIDER.did(), CONSUMER.controlPlaneCatalogFilterUrl()))
+                            .extracting(dataset -> dataset.getString(ID))
+                            .contains(ASSET_ID_PUBLIC_REST_API, ASSET_ID_REST_API, ASSET_ID_REST_API_ROUTE_DOMAIN_RESTRICTED)
+                            .doesNotContain(ASSET_ID_REST_API_TRAVEL_DOMAIN_RESTRICTED));
+            await().atMost(TEST_TIMEOUT).untilAsserted(() ->
+                    assertThat(directCatalogAssetIds()).contains(ASSET_ID_PUBLIC_REST_API, ASSET_ID_REST_API));
+            assertNegotiationEndsIn(CONSUMER.participantClient().initContractNegotiation(PROVIDER.participantClient(), ASSET_ID_PUBLIC_REST_API),
+                    ContractNegotiationStates.FINALIZED);
+        }
+
+        // Deleting the old VC makes sure the participant presents only the new access type.
+        private static void replaceMembershipCredential(AbstractParticipant participant, String accessType) throws JsonProcessingException {
+            AUTHORITY.updateParticipantMembershipAccessType(participant.name(), participant.did(), accessType);
+            participant.deleteCredentials(MAPPER, MEMBERSHIP_CREDENTIAL_TYPE);
+            participant.requestCredential(AUTHORITY.did(), MEMBERSHIP_CREDENTIAL_TYPE, "membership-credential-def-1",
+                    participant.did() + MEMBERSHIP_CREDENTIAL_TYPE + "-" + UUID.randomUUID());
+            awaitMembershipAccessType(participant, accessType);
+        }
+
+        private static void assertNegotiationEndsIn(String negotiationId, ContractNegotiationStates expected) {
+            await().atMost(TEST_TIMEOUT).untilAsserted(() ->
+                    assertThat(CONSUMER.participantClient().getContractNegotiationState(negotiationId))
+                            .isEqualTo(expected.name()));
+        }
+
+        private static String contractAgreementId(String negotiationId) {
+            return CONSUMER.participantClient().baseManagementRequest()
+                    .when()
+                    .get("/contractnegotiations/" + negotiationId)
+                    .then()
+                    .statusCode(200)
+                    .extract().jsonPath().getString("contractAgreementId");
+        }
+
+        private static String startPullTransfer(String contractAgreementId) {
+            var body = Map.of(
+                    "@context", Map.of("@vocab", EDC_NAMESPACE),
+                    "@type", "TransferRequest",
+                    "counterPartyAddress", PROVIDER.controlPlaneProtocolUrl(),
+                    "protocol", PROVIDER.participantClient().getProtocol().name(),
+                    "contractId", contractAgreementId,
+                    "transferType", HTTP_DATA_PULL,
+                    "dataDestination", Map.of("type", "HttpProxy")
+            );
+            return CONSUMER.participantClient().baseManagementRequest()
+                    .contentType(ContentType.JSON)
+                    .body(body)
+                    .when()
+                    .post("/transferprocesses")
+                    .then()
+                    .log().ifError()
+                    .statusCode(200)
+                    .extract().jsonPath().getString(ID);
+        }
+
+        /**
+         * The provider's DSP catalog requested directly by the consumer, bypassing the catalog filter.
+         */
+        private static List<String> directCatalogAssetIds() {
+            return CONSUMER.participantClient().getCatalogDatasets(PROVIDER.participantClient()).stream()
+                    .map(dataset -> dataset.asJsonObject().getString(ID))
+                    .toList();
+        }
+
+        private static JsonObject offerFor(String assetId) {
+            var dataset = CONSUMER.participantClient().getDatasetForAsset(PROVIDER.participantClient(), assetId);
+            var policy = dataset.getJsonArray(ODRL_POLICY_ATTRIBUTE).getJsonObject(0);
+            return Json.createObjectBuilder(policy)
+                    .add(ODRL_ASSIGNER_ATTRIBUTE, Json.createObjectBuilder().add(ID, PROVIDER.participantClient().getId()))
+                    .add(ODRL_TARGET_ATTRIBUTE, Json.createObjectBuilder().add(ID, dataset.get(ID)))
+                    .build();
         }
     }
 
