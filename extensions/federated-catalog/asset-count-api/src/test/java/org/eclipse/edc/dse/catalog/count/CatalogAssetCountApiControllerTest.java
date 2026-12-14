@@ -5,6 +5,8 @@ import jakarta.json.JsonObject;
 import org.eclipse.edc.catalog.spi.QueryService;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Catalog;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Dataset;
+import org.eclipse.edc.dse.common.catalog.DatasetVersions;
+import org.eclipse.edc.dse.common.query.DseQuerySpec;
 import org.eclipse.edc.jsonld.JsonLdExtension;
 import org.eclipse.edc.junit.extensions.TestServiceExtensionContext;
 import org.eclipse.edc.participant.spi.ParticipantIdMapper;
@@ -57,8 +59,10 @@ class CatalogAssetCountApiControllerTest {
     void shouldApplyOnlyFiltersAndReturnCountPerCatalog() {
         var request = Json.createObjectBuilder().build();
         var criterion = new Criterion("properties.publisher", "=", "publisher-alpha");
-        var requestedSpec = QuerySpec.Builder.newInstance()
+        var subQuery = QuerySpec.Builder.newInstance().filter(new Criterion("properties.type", "=", "EVENT")).build();
+        QuerySpec requestedSpec = DseQuerySpec.Builder.newInstance()
                 .filter(criterion)
+                .query(subQuery)
                 .offset(7)
                 .limit(1)
                 .sortField("properties.identifier")
@@ -79,6 +83,8 @@ class CatalogAssetCountApiControllerTest {
         assertThat(countingSpec.getOffset()).isZero();
         assertThat(countingSpec.getLimit()).isEqualTo(Integer.MAX_VALUE);
         assertThat(countingSpec.getSortField()).isNull();
+        assertThat(countingSpec).isInstanceOf(DseQuerySpec.class);
+        assertThat(((DseQuerySpec) countingSpec).getQueries()).containsExactly(subQuery);
 
         assertThat(response).hasSize(1);
         var count = response.getJsonObject(0);
@@ -115,6 +121,25 @@ class CatalogAssetCountApiControllerTest {
 
         assertThat(compacted.getString(TYPE)).isEqualTo("Catalog");
         assertThat(compacted.getInt("dse:datasetCount")).isEqualTo(2);
+    }
+
+    @Test
+    void shouldCountParentsOnly() {
+        var parent = Dataset.Builder.newInstance().id("parent")
+                .property(DatasetVersions.DCAT_HAS_VERSION, List.of(Map.of("@id", "parent:1"), Map.of("@id", "parent:2")))
+                .build();
+        var catalog = Catalog.Builder.newInstance().id("catalog-a").participantId("participant-a")
+                .dataset(parent)
+                .dataset(Dataset.Builder.newInstance().id("parent:1").build())
+                .dataset(Dataset.Builder.newInstance().id("parent:2").build())
+                .dataset(Dataset.Builder.newInstance().id("standalone").build())
+                .build();
+        when(queryService.getCatalog(any())).thenReturn(ServiceResult.success(List.of(catalog)));
+        when(participantIdMapper.toIri("participant-a")).thenReturn("did:web:participant-a");
+
+        var count = controller.countAssets(null).getJsonObject(0);
+
+        assertThat(count.getInt(DSE_NAMESPACE + CatalogAssetCountApiController.DATASET_COUNT_TERM)).isEqualTo(2);
     }
 
     @Test

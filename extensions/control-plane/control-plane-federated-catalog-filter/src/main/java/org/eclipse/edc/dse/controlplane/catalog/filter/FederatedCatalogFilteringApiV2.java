@@ -40,7 +40,13 @@ public interface FederatedCatalogFilteringApiV2 {
             "and returns the filter's reply as is: same status, Content-Type and body, no JSON-LD processing. " +
             "The response is the federated catalog management v4 reply (same structure, compacted with the EDC management " +
             "context https://w3id.org/edc/connector/management/v2 and the DSE prefixes dse, dse-policy, skos, prov, adms), " +
-            "without the datasets this participant may not see.",
+            "without the datasets this participant may not see. " +
+            "Offset, limit and sort apply to parent datasets, each returned with all its versions (dcat:hasVersion). " +
+            "A parent matches every top-level filterExpression criterion, every criterion of at least one edc:queries entry when present, " +
+            "and, when edc:versionsFilterExpression is present, has at least one version matching all of its criteria " +
+            "(the EDC management context has no @vocab: with it, write these two fields as edc:queries / edc:versionsFilterExpression " +
+            "and give their entries @type QuerySpec / Criterion). " +
+            "Use the 'in' operator with a list as operandRight to match one of several values, e.g. a status that is PUBLISHED or DEPRECATED.",
             security = {@SecurityRequirement(name = "bearerAuth"), @SecurityRequirement(name = "apiKeyAuth")},
             requestBody = @RequestBody(required = false, description = "Optional QuerySpec. A present body must have the compact @type QuerySpec (management v4), otherwise 400 is returned.",
                     content = @Content(schema = @Schema(ref = ManagementApiJsonSchema.V4.QUERY_SPEC))),

@@ -41,7 +41,7 @@ import static org.mockito.Mockito.mock;
 
 /**
  * The cache built by {@link DseFederatedCatalogCacheExtension} uses the DSE {@code in} operator
- * ({@link DseInOperatorPredicate}): a list property matches when one of its elements is in the operand list.
+ * ({@link org.eclipse.edc.dse.common.lib.DseInOperatorPredicate}): a list property matches when one of its elements is in the operand list.
  * The extension also registers the management v4 {@code QuerySpec} sort field validator.
  */
 @ExtendWith(DependencyInjectionExtension.class)

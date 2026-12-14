@@ -16,6 +16,7 @@ dependencies {
     implementation(libs.edc.spi.validator)                  // JsonObjectValidatorRegistry, Validator (v4 QuerySpec sort field)
     implementation(libs.edc.spi.jsonld)                     // JsonLd (expanding the v4 QuerySpec before its sort field is checked)
     implementation(libs.edc.api.management.lib)             // ManagementApiJsonSchema.V4.version()
+    implementation(libs.edc.spi.transform)                  // TypeTransformerRegistry (DseQuerySpec transformers in management-api)
 
     testImplementation(libs.edc.core.junit)
     // HTTP tests of the v4 query validation: upstream /v4/catalogs/request, DSE /v4/catalogs/query/count

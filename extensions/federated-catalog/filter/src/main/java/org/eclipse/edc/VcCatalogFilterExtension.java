@@ -1,7 +1,9 @@
 package org.eclipse.edc;
 
+import jakarta.json.Json;
 import org.eclipse.edc.api.VcCatalogFilterController;
 import org.eclipse.edc.dse.common.DseNamespaceConfig;
+import org.eclipse.edc.dse.common.transform.JsonObjectFromQuerySpecDseTransformer;
 import org.eclipse.edc.iam.did.spi.resolution.DidResolverRegistry;
 import org.eclipse.edc.jsonld.spi.JsonLd;
 import org.eclipse.edc.policy.engine.spi.PolicyEngine;
@@ -26,6 +28,7 @@ import org.eclipse.edc.web.spi.configuration.PortMapping;
 import org.eclipse.edc.web.spi.configuration.PortMappingRegistry;
 
 import java.net.http.HttpClient;
+import java.util.Map;
 
 import static org.eclipse.edc.jsonld.spi.Namespaces.DSPACE_CONTEXT_2025_1;
 import static org.eclipse.edc.jsonld.spi.Namespaces.EDC_DSPACE_CONTEXT;
@@ -100,6 +103,13 @@ public class VcCatalogFilterExtension implements ServiceExtension {
                 new JerseyJsonLdInterceptor(jsonLd, typeManager, CoreConstants.JSON_LD, CATALOG_FILTER_SCOPE)
         );
         monitor.info("Registered Federated Catalog Filter");
+    }
+
+    // after every initialize(), so it replaces the QuerySpec transformer EDC registers for this context
+    @Override
+    public void prepare() {
+        transformerRegistry.forContext(DSP_TRANSFORMER_CONTEXT_V_2025_1)
+                .register(new JsonObjectFromQuerySpecDseTransformer(Json.createBuilderFactory(Map.of())));
     }
 
     static void registerContexts(JsonLd jsonLd, DseNamespaceConfig namespaceConfig) {

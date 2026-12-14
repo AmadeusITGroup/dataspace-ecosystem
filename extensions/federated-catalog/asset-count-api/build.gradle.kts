@@ -5,6 +5,7 @@ plugins {
 
 dependencies {
     implementation(project(":spi:common-spi"))
+    implementation(project(":core:common"))
     implementation(libs.edc.federatedcatalog.spi.core)
     implementation(libs.edc.spi.catalog)
     implementation(libs.edc.spi.core)

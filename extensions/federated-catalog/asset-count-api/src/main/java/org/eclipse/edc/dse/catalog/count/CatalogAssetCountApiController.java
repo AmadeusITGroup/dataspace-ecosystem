@@ -10,6 +10,8 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import org.eclipse.edc.catalog.spi.QueryService;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Catalog;
+import org.eclipse.edc.dse.common.catalog.DatasetVersions;
+import org.eclipse.edc.dse.common.query.DseQuerySpec;
 import org.eclipse.edc.participant.spi.ParticipantIdMapper;
 import org.eclipse.edc.spi.query.QuerySpec;
 import org.eclipse.edc.transform.spi.TypeTransformerRegistry;
@@ -26,7 +28,8 @@ import static org.eclipse.edc.protocol.dsp.spi.type.Dsp2025Constants.DSP_NAMESPA
 import static org.eclipse.edc.spi.query.QuerySpec.EDC_QUERY_SPEC_TYPE_TERM;
 
 /**
- * Exposes a count projection of the standard federated catalog query endpoint.
+ * Exposes a count projection of the standard federated catalog query endpoint: the number of matching parent
+ * datasets (versions are not counted) per participant catalog.
  */
 @Consumes(MediaType.APPLICATION_JSON)
 @Produces(MediaType.APPLICATION_JSON)
@@ -61,10 +64,11 @@ public class CatalogAssetCountApiController implements CatalogAssetCountApi {
                 : transformerRegistry.transform(catalogQuery, QuerySpec.class)
                 .orElseThrow(InvalidRequestException::new);
 
-        var countingSpec = QuerySpec.Builder.newInstance()
-                .filter(requestedSpec.getFilterExpression())
+        // copy as a DseQuerySpec so the parent/version criteria still apply to the count
+        var countingSpec = DseQuerySpec.Builder.from(requestedSpec)
                 .offset(0)
                 .limit(Integer.MAX_VALUE)
+                .sortField(null)
                 .build();
 
         var catalogs = queryService.getCatalog(countingSpec)
@@ -79,7 +83,7 @@ public class CatalogAssetCountApiController implements CatalogAssetCountApi {
     private JsonObject toCountResponse(Catalog catalog) {
         var builder = jsonFactory.createObjectBuilder()
                 .add(TYPE, DCAT_CATALOG_TYPE)
-                .add(datasetCountProperty, catalog.getDatasets().size());
+                .add(datasetCountProperty, DatasetVersions.group(catalog.getDatasets()).size());
         var participantId = catalog.getParticipantId();
         if (participantId != null) {
             builder.add(PARTICIPANT_ID_PROPERTY, jsonFactory.createObjectBuilder()

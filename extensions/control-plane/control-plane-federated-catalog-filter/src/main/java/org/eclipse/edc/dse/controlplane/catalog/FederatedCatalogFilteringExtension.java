@@ -2,6 +2,7 @@ package org.eclipse.edc.dse.controlplane.catalog;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.eclipse.edc.api.management.schema.ManagementApiJsonSchema;
+import org.eclipse.edc.dse.common.transform.JsonObjectToQuerySpecDseTransformer;
 import org.eclipse.edc.dse.controlplane.catalog.filter.AuthorityCatalogDidResolver;
 import org.eclipse.edc.dse.controlplane.catalog.filter.CatalogFilteringController;
 import org.eclipse.edc.iam.did.spi.resolution.DidResolverRegistry;
@@ -27,6 +28,8 @@ import static org.eclipse.edc.spi.constants.CoreConstants.JSON_LD;
 
 @Extension("Extension for participant catalog filtering")
 public class FederatedCatalogFilteringExtension implements ServiceExtension {
+
+    static final String CATALOG_TRANSFORMER_CONTEXT = "dse-catalog-filter";
 
 
     @Inject
@@ -65,10 +68,13 @@ public class FederatedCatalogFilteringExtension implements ServiceExtension {
     public void initialize(ServiceExtensionContext context) {
         var participantId = context.getSetting("edc.participant.id", "default-participant");
         var didResolver = new AuthorityCatalogDidResolver(didResolverRegistry, authorityDid);
+        // own child of the management context, so only this endpoint reads a DseQuerySpec as its QuerySpec
+        var catalogTransformers = transformerRegistry.forContext(MANAGEMENT_API_CONTEXT).forContext(CATALOG_TRANSFORMER_CONTEXT);
+        catalogTransformers.register(new JsonObjectToQuerySpecDseTransformer());
         var controller = new CatalogFilteringController(
                 didResolver, context.getMonitor(), identityService,
                 participantId, clock, authorityDid, new ObjectMapper(),
-                transformerRegistry.forContext(MANAGEMENT_API_CONTEXT));
+                catalogTransformers);
         webService.registerResource(ApiContext.MANAGEMENT, controller);
         // management v4 request handling (compact @type validation, expansion); the response is the catalog filter's
         // reply as is (byte[] entity), which the interceptor does not compact

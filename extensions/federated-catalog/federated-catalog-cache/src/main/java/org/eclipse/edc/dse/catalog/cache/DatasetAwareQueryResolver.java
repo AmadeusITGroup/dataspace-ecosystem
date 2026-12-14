@@ -16,6 +16,10 @@ package org.eclipse.edc.dse.catalog.cache;
 
 import org.eclipse.edc.connector.controlplane.catalog.spi.Catalog;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Dataset;
+import org.eclipse.edc.dse.common.catalog.DatasetCriteria;
+import org.eclipse.edc.dse.common.catalog.DatasetVersions;
+import org.eclipse.edc.dse.common.catalog.DatasetVersions.DatasetGroup;
+import org.eclipse.edc.dse.common.query.DseQuerySpec;
 import org.eclipse.edc.spi.query.Criterion;
 import org.eclipse.edc.spi.query.CriterionOperatorRegistry;
 import org.eclipse.edc.spi.query.QueryResolver;
@@ -25,25 +29,23 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
- * A {@link QueryResolver} for {@link Catalog} objects that applies filter, sort, and
- * pagination at dataset level across all catalogs.
+ * A {@link QueryResolver} for {@link Catalog} objects that applies filter, sort, and pagination to parent
+ * datasets across all catalogs, always returning each parent together with all its versions.
+ * Parents and versions are resolved per catalog by {@link DatasetVersions}; datasets without versions are
+ * parents without versions.
  *
  * <p>The full {@link QuerySpec} lifecycle is applied in order:
  * <ol>
- *   <li>Filter — each {@link Criterion} is evaluated against individual {@link Dataset}
- *       objects. Only matching datasets are kept; catalogs with no matching datasets
- *       are dropped.</li>
- *   <li>Sort — datasets are sorted across all catalogs using {@link DatasetComparator}.
- *       Sentinel entries (empty-catalog placeholders with {@code null} dataset) follow
- *       the comparator contract explicitly: return {@code 0} when both sides are sentinels,
- *       {@code 1} when only the left side is a sentinel, and {@code -1} when only the
- *       right side is a sentinel.</li>
- *   <li>Paginate — {@code offset} and {@code limit} are applied to the flat dataset list.</li>
- *   <li>Regroup — paginated datasets are grouped back into their source catalogs.</li>
+ *   <li>Filter — a parent is kept when it satisfies every top-level {@link Criterion} and, for a
+ *       {@link DseQuerySpec}, at least one of its sub-queries and, if a versions filter is given, has at
+ *       least one version satisfying all versions criteria. Catalogs with no matching parent are dropped.</li>
+ *   <li>Sort — parents are sorted across all catalogs using {@link DatasetComparator}.</li>
+ *   <li>Paginate — {@code offset} and {@code limit} count parents only.</li>
+ *   <li>Regroup — each paginated parent, followed by all its versions, is put back into its source catalog.
+ *       Catalogs without datasets are always appended, empty.</li>
  * </ol>
  */
 public class DatasetAwareQueryResolver implements QueryResolver<Catalog> {
@@ -56,157 +58,101 @@ public class DatasetAwareQueryResolver implements QueryResolver<Catalog> {
 
     @Override
     public Stream<Catalog> query(Stream<Catalog> stream, QuerySpec spec) {
-        var criteria = spec.getFilterExpression();
-        var allFilteredEntries = flattenFilteredEntries(stream, criteria);
-        sortEntries(allFilteredEntries, spec);
+        var groupPredicate = toGroupPredicate(spec);
+        var matchingGroups = new ArrayList<GroupEntry>();
+        var emptyCatalogs = new ArrayList<Catalog>();
 
-        var paginatedEntries = paginateEntries(allFilteredEntries, spec);
-        var sentinelCatalogs = findSentinelCatalogs(allFilteredEntries, paginatedEntries);
+        stream.forEach(catalog -> {
+            if (catalog.getDatasets() == null || catalog.getDatasets().isEmpty()) {
+                emptyCatalogs.add(catalog);
+                return;
+            }
+            DatasetVersions.group(catalog.getDatasets()).stream()
+                    .filter(groupPredicate)
+                    .forEach(group -> matchingGroups.add(new GroupEntry(group, catalog)));
+        });
 
-        return regroupEntries(paginatedEntries, sentinelCatalogs);
-    }
-
-    private List<DatasetEntry> flattenFilteredEntries(Stream<Catalog> stream, List<Criterion> criteria) {
-        // Empty catalogs get a sentinel to survive flattening; non-matching catalogs are dropped.
-        Stream<Catalog> filtered = stream
-                .map(c -> c.getDatasets() == null || c.getDatasets().isEmpty()
-                        ? withSentinel(c)
-                        : withFilteredDatasets(c, criteria));
-
-        // Sentinels have one null dataset, so only truly empty/non-matching catalogs are removed.
-        var nonEmptyFilteredCatalogs = filtered.filter(c -> !c.getDatasets().isEmpty());
-
-        return nonEmptyFilteredCatalogs
-                .flatMap(catalog -> catalog.getDatasets().stream().map(ds -> new DatasetEntry(ds, catalog)))
-                .collect(Collectors.toCollection(ArrayList::new));
-    }
-
-    private void sortEntries(List<DatasetEntry> allFilteredEntries, QuerySpec spec) {
-        // Sort at dataset level; sentinel entries stay after real datasets.
-        var sortField = spec.getSortField();
-        if (sortField != null) {
-            var datasetPath = DatasetFieldPaths.toDatasetPath(sortField);
-            var comparator = new DatasetComparator(datasetPath, spec.getSortOrder());
-            allFilteredEntries.sort((DatasetEntry e1, DatasetEntry e2) -> compareEntries(e1, e2, comparator));
-        }
-    }
-
-    private List<DatasetEntry> paginateEntries(List<DatasetEntry> allFilteredEntries, QuerySpec spec) {
-        // Paginate at dataset level; sentinel (null dataset) entries do not count.
-        return allFilteredEntries.stream()
-                .filter(e -> e.dataset() != null)
+        sortGroups(matchingGroups, spec);
+        var paginatedGroups = matchingGroups.stream()
                 .skip(spec.getOffset())
                 .limit(spec.getLimit())
                 .toList();
+
+        return regroup(paginatedGroups, emptyCatalogs);
     }
 
-    private List<Catalog> findSentinelCatalogs(List<DatasetEntry> allFilteredEntries, List<DatasetEntry> paginatedEntries) {
-        // Sentinel-only catalogs are not paginated and are always included as empty catalogs.
-        var paginatedCatalogIds = paginatedEntries.stream()
-                .map(e -> e.catalog().getId())
-                .collect(Collectors.toSet());
-
-        return allFilteredEntries.stream()
-                .filter(e -> e.dataset() == null)
-                .map(DatasetEntry::catalog)
-                .filter(c -> !paginatedCatalogIds.contains(c.getId()))
-                .distinct()
-                .toList();
+    private void sortGroups(List<GroupEntry> groups, QuerySpec spec) {
+        var sortField = spec.getSortField();
+        if (sortField != null) {
+            var comparator = new DatasetComparator(DatasetFieldPaths.toDatasetPath(sortField), spec.getSortOrder());
+            groups.sort((g1, g2) -> comparator.compare(g1.group().parent(), g2.group().parent()));
+        }
     }
 
-    private Stream<Catalog> regroupEntries(List<DatasetEntry> paginatedEntries, List<Catalog> sentinelCatalogs) {
-        // Regroup paginated datasets, then append sentinel-only catalogs as empty catalogs.
+    private Stream<Catalog> regroup(List<GroupEntry> paginatedGroups, List<Catalog> emptyCatalogs) {
         var datasetsByCatalogId = new LinkedHashMap<String, List<Dataset>>();
         var sourceCatalogById = new LinkedHashMap<String, Catalog>();
-        for (var entry : paginatedEntries) {
+        for (var entry : paginatedGroups) {
             var key = entry.catalog().getId();
-            datasetsByCatalogId.computeIfAbsent(key, k -> new ArrayList<>()).add(entry.dataset());
+            var datasets = datasetsByCatalogId.computeIfAbsent(key, k -> new ArrayList<>());
+            entry.group().datasets().forEach(datasets::add);
             sourceCatalogById.putIfAbsent(key, entry.catalog());
         }
 
         var regrouped = sourceCatalogById.entrySet().stream()
-                .map(e -> Catalog.Builder.newInstance()
-                        .id(e.getValue().getId())
-                        .participantId(e.getValue().getParticipantId())
-                        .datasets(datasetsByCatalogId.get(e.getKey()))
-                        .dataServices(e.getValue().getDataServices())
-                        .properties(e.getValue().getProperties())
-                        .build());
+                .map(e -> copyWithDatasets(e.getValue(), datasetsByCatalogId.get(e.getKey())));
+        var empty = emptyCatalogs.stream()
+                .map(c -> copyWithDatasets(c, List.of()));
 
-        // Empty catalogs (sentinel-only) are returned with no datasets.
-        var emptyCatalogStream = sentinelCatalogs.stream()
-                .map(c -> Catalog.Builder.newInstance()
-                        .id(c.getId())
-                        .participantId(c.getParticipantId())
-                        .dataServices(c.getDataServices())
-                        .properties(c.getProperties())
-                        .build());
-
-        return Stream.concat(regrouped, emptyCatalogStream);
+        return Stream.concat(regrouped, empty);
     }
 
-    private static int compareEntries(DatasetEntry left, DatasetEntry right, DatasetComparator comparator) {
-        int result;
-        if (left.dataset() == null && right.dataset() == null) {
-            result = 0;
-        } else if (left.dataset() == null) {
-            result = 1;
-        } else if (right.dataset() == null) {
-            result = -1;
-        } else {
-            result = comparator.compare(left.dataset(), right.dataset());
+    /**
+     * Builds the group predicate for {@code spec}: the parent satisfies all top-level criteria (AND) and, for a
+     * {@link DseQuerySpec}, all criteria of at least one sub-query (OR), and at least one version satisfies all
+     * versions criteria.
+     */
+    private Predicate<DatasetGroup> toGroupPredicate(QuerySpec spec) {
+        var parentPredicate = allOf(spec.getFilterExpression());
+        Predicate<Dataset> versionPredicate = null;
+        if (spec instanceof DseQuerySpec dseSpec) {
+            if (!dseSpec.getQueries().isEmpty()) {
+                var anySubQuery = dseSpec.getQueries().stream()
+                        .map(subQuery -> allOf(subQuery.getFilterExpression()))
+                        .reduce(x -> false, Predicate::or);
+                parentPredicate = parentPredicate.and(anySubQuery);
+            }
+            if (!dseSpec.getVersionsFilterExpression().isEmpty()) {
+                versionPredicate = allOf(dseSpec.getVersionsFilterExpression());
+            }
         }
-        return result;
+
+        var matchesParent = parentPredicate;
+        if (versionPredicate == null) {
+            return group -> matchesParent.test(group.parent());
+        }
+        var matchesVersion = versionPredicate;
+        return group -> matchesParent.test(group.parent()) && group.versions().stream().anyMatch(matchesVersion);
     }
 
-    /**
-     * Returns a copy of {@code catalog} containing only the datasets that satisfy all
-     * {@code criteria}. Each criterion's {@code operandLeft} is stripped of the
-     * {@code "datasets."} prefix before being evaluated against the individual {@link Dataset}.
-     */
-    private Catalog withFilteredDatasets(Catalog catalog, List<Criterion> criteria) {
-        Predicate<Dataset> datasetPredicate = criteria.stream()
-                .map(this::toDatasetLevelPredicate)
-                .reduce(x -> true, Predicate::and);
-
-        var matchingDatasets = catalog.getDatasets().stream()
-                .filter(datasetPredicate)
-                .toList();
-
-        return Catalog.Builder.newInstance()
-                .id(catalog.getId())
-                .participantId(catalog.getParticipantId())
-                .datasets(matchingDatasets)
-                .dataServices(catalog.getDataServices())
-                .properties(catalog.getProperties())
-                .build();
+    private Predicate<Dataset> allOf(List<Criterion> criteria) {
+        return DatasetCriteria.allOf(criterionOperatorRegistry, criteria);
     }
 
-    /**
-     * Converts a catalog-level {@link Criterion} to a {@link Dataset}-level predicate.
-     * Strips the {@code "datasets."} prefix from the left operand if present, then
-     * delegates to the {@link CriterionOperatorRegistry}.
-     */
-    private Predicate<Dataset> toDatasetLevelPredicate(Criterion criterion) {
-        var datasetPath = DatasetFieldPaths.toDatasetPath(criterion.getOperandLeft().toString());
-        var datasetCriterion = new Criterion(datasetPath, criterion.getOperator(), criterion.getOperandRight());
-        return criterionOperatorRegistry.<Dataset>toPredicate(datasetCriterion);
-    }
-
-    /** Returns a copy of {@code catalog} with a single null sentinel dataset so it survives the pipeline. */
-    private static Catalog withSentinel(Catalog catalog) {
-        var datasets = new ArrayList<Dataset>();
-        datasets.add(null);
+    /** Copies every {@link Catalog} field, including those inherited from {@link Dataset}, replacing the datasets. */
+    private static Catalog copyWithDatasets(Catalog catalog, List<Dataset> datasets) {
         return Catalog.Builder.newInstance()
                 .id(catalog.getId())
                 .participantId(catalog.getParticipantId())
                 .datasets(datasets)
                 .dataServices(catalog.getDataServices())
                 .properties(catalog.getProperties())
+                .offers(catalog.getOffers())
+                .distributions(catalog.getDistributions())
                 .build();
     }
 
-    /** Pairs a {@link Dataset} with its source {@link Catalog} for regrouping after pagination. */
-    private record DatasetEntry(Dataset dataset, Catalog catalog) {}
+    /** Pairs a {@link DatasetGroup} with its source {@link Catalog} for regrouping after pagination. */
+    private record GroupEntry(DatasetGroup group, Catalog catalog) {}
 }
 

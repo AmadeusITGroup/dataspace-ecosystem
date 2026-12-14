@@ -17,6 +17,7 @@ import org.eclipse.edc.connector.controlplane.transform.odrl.to.JsonObjectToOper
 import org.eclipse.edc.connector.controlplane.transform.odrl.to.JsonObjectToPermissionTransformer;
 import org.eclipse.edc.connector.controlplane.transform.odrl.to.JsonObjectToPolicyTransformer;
 import org.eclipse.edc.dse.common.DseNamespaceConfig;
+import org.eclipse.edc.dse.common.query.DseQuerySpec;
 import org.eclipse.edc.iam.verifiablecredentials.spi.model.CredentialSubject;
 import org.eclipse.edc.iam.verifiablecredentials.spi.model.Issuer;
 import org.eclipse.edc.iam.verifiablecredentials.spi.model.VerifiableCredential;
@@ -39,6 +40,7 @@ import org.eclipse.edc.protocol.dsp.catalog.transform.v2025.to.JsonObjectToCatal
 import org.eclipse.edc.query.CriterionOperatorRegistryImpl;
 import org.eclipse.edc.spi.iam.ClaimToken;
 import org.eclipse.edc.spi.monitor.Monitor;
+import org.eclipse.edc.spi.query.Criterion;
 import org.eclipse.edc.spi.query.QuerySpec;
 import org.eclipse.edc.spi.result.Result;
 import org.eclipse.edc.spi.types.TypeManager;
@@ -125,6 +127,8 @@ public class FederatedCatalogFilterServiceTest {
         registry.bind(ODRL_USE_ACTION_ATTRIBUTE,  CATALOG_DISCOVERY_SCOPE);
         policyEngine.registerFunction(CatalogDiscoveryPolicyContext.class, Permission.class, new CatalogDiscoveryConstraintFunction<>(POLICY_CONSTANTS));
         registry.dynamicBind(s -> s.startsWith(POLICY_CONSTANTS.getDseRestrictedCatalogDiscoveryConstraint()) ? Set.of(CATALOG_DISCOVERY_SCOPE, NEGOTIATION_SCOPE, TRANSFER_SCOPE) : Set.of());
+        // generic dataset properties (dcat:hasVersion, status) are read with the JSON-LD mapper
+        when(typeManager.getMapper(JSON_LD)).thenReturn(new ObjectMapper());
         registerTransformers();
         when(didResolverRegistry.fetchCatalogFilterUrl()).thenReturn(Result.success("http://example.com/catalog"));
         String reply = loadCatalogFromFile(CATALOG_REPLY);
@@ -160,7 +164,7 @@ public class FederatedCatalogFilterServiceTest {
         FederatedCatalogService service = new FederatedCatalogService(policyEngine, monitor, didResolverRegistry, transformerRegistry, jsonLd, httpClient);
         var catalogs = service.retrieveCatalog(null);
 
-        var result = service.filterCatalog(catalogs, service.createContext(tokens, PARTICIPANT_DID), PARTICIPANT_DID);
+        var result = service.filterCatalog(catalogs, service.createContext(tokens, PARTICIPANT_DID), PARTICIPANT_DID, QuerySpec.none());
 
         assertThat(datasetIds(result)).containsExactly("visible-restricted-asset", "restricted-route-asset", "visible-list-asset");
     }
@@ -174,7 +178,7 @@ public class FederatedCatalogFilterServiceTest {
         var catalog = service.retrieveCatalog(null).getJsonObject(0);
 
         var filtered = service.filterCatalog(Json.createArrayBuilder().add(catalog).build(),
-                service.createContext(tokens, PARTICIPANT_DID), PARTICIPANT_DID).getJsonObject(0);
+                service.createContext(tokens, PARTICIPANT_DID), PARTICIPANT_DID, QuerySpec.none()).getJsonObject(0);
 
         assertThat(filtered.keySet()).isEqualTo(catalog.keySet());
         catalog.keySet().stream().filter(key -> !key.equals("dcat:dataset"))
@@ -194,7 +198,7 @@ public class FederatedCatalogFilterServiceTest {
         var ownerDid = "did:web:consumer-identityhub:api:did";
         var tokens = ClaimToken.Builder.newInstance().claim("vc", List.of()).build();
 
-        var result = service.filterCatalog(catalogs, service.createContext(tokens, ownerDid), ownerDid);
+        var result = service.filterCatalog(catalogs, service.createContext(tokens, ownerDid), ownerDid, QuerySpec.none());
 
         assertThat(result).isEqualTo(catalogs);
     }
@@ -206,7 +210,7 @@ public class FederatedCatalogFilterServiceTest {
                 transformerRegistry, jsonLd, httpClient);
         var ownCatalog = catalogJson(PARTICIPANT_DID, "restricted-asset");
 
-        var result = service.filterCatalog(Json.createArrayBuilder().add(ownCatalog).build(), mock(CatalogDiscoveryPolicyContext.class), PARTICIPANT_DID);
+        var result = service.filterCatalog(Json.createArrayBuilder().add(ownCatalog).build(), mock(CatalogDiscoveryPolicyContext.class), PARTICIPANT_DID, QuerySpec.none());
 
         assertThat(result.getJsonObject(0)).isEqualTo(ownCatalog);
         verifyNoInteractions(rejectingPolicyEngine);
@@ -220,7 +224,7 @@ public class FederatedCatalogFilterServiceTest {
                 transformerRegistry, jsonLd, httpClient);
         var foreignCatalog = catalogJson("did:web:another-participant", "restricted-asset");
 
-        var result = service.filterCatalog(Json.createArrayBuilder().add(foreignCatalog).build(), mock(CatalogDiscoveryPolicyContext.class), PARTICIPANT_DID);
+        var result = service.filterCatalog(Json.createArrayBuilder().add(foreignCatalog).build(), mock(CatalogDiscoveryPolicyContext.class), PARTICIPANT_DID, QuerySpec.none());
 
         // no dataset left: the key is absent, as the federated catalog (EDC compaction) never sends an empty one
         assertThat(result.getJsonObject(0).containsKey("dcat:dataset")).isFalse();
@@ -364,7 +368,7 @@ public class FederatedCatalogFilterServiceTest {
         var service = new FederatedCatalogService(policyEngine, monitor, didResolverRegistry, rejecting, jsonLd, httpClient);
         var catalog = catalogOf("catalog-id", "dcat:dataset", restrictedDataset("edc:hidden-1"));
 
-        var result = service.filterCatalog(Json.createArrayBuilder().add(catalog).build(), service.createContext(memberToken(), PARTICIPANT_DID), PARTICIPANT_DID);
+        var result = service.filterCatalog(Json.createArrayBuilder().add(catalog).build(), service.createContext(memberToken(), PARTICIPANT_DID), PARTICIPANT_DID, QuerySpec.none());
 
         assertThat(result).isEmpty();
     }
@@ -382,9 +386,59 @@ public class FederatedCatalogFilterServiceTest {
         });
         var service = new FederatedCatalogService(policyEngine, monitor, didResolverRegistry, rejectingNested, jsonLd, httpClient);
 
-        var result = service.filterCatalog(Json.createArrayBuilder().add(catalog).build(), service.createContext(memberToken(), PARTICIPANT_DID), PARTICIPANT_DID);
+        var result = service.filterCatalog(Json.createArrayBuilder().add(catalog).build(), service.createContext(memberToken(), PARTICIPANT_DID), PARTICIPANT_DID, QuerySpec.none());
 
         assertThat(result.getJsonObject(0).containsKey("dcat:catalog")).isFalse();
+    }
+
+    @Test
+    void filterCatalog_dropsTheVersions_whenTheParentIsNotVisible() {
+        var catalog = catalogOf("catalog-id", "dcat:dataset",
+                withVersions(restrictedDataset("hidden"), "hidden-1"), openDataset("hidden-1"), openDataset("standalone"));
+
+        assertThat(datasetIds(filterAsMember(catalog))).containsExactly("standalone");
+    }
+
+    @Test
+    void filterCatalog_dropsOnlyTheVersion_whenTheVersionIsNotVisible() {
+        var catalog = catalogOf("catalog-id", "dcat:dataset",
+                withVersions(openDataset("parent"), "parent-1", "parent-2"), restrictedDataset("parent-1"), openDataset("parent-2"));
+
+        assertThat(datasetIds(filterAsMember(catalog))).containsExactly("parent", "parent-2");
+    }
+
+    @Test
+    void filterCatalog_dropsTheParent_whenOnlyHiddenVersionsMatchTheVersionsFilter() {
+        var catalog = catalogOf("catalog-id", "dcat:dataset",
+                withVersions(openDataset("parent"), "parent-1", "parent-2"),
+                restrictedDataset("parent-1").add("status", "RETIRED"), openDataset("parent-2").add("status", "PUBLISHED"));
+
+        assertThat(datasetIds(filterAsMember(catalog, statusQuery("RETIRED")))).isEmpty();
+    }
+
+    @Test
+    void filterCatalog_keepsTheParentWithAllItsVisibleVersions_whenOneVisibleVersionMatchesTheVersionsFilter() {
+        var catalog = catalogOf("catalog-id", "dcat:dataset",
+                withVersions(openDataset("parent"), "parent-1", "parent-2", "parent-3"),
+                restrictedDataset("parent-1").add("status", "PUBLISHED"),
+                openDataset("parent-2").add("status", "PUBLISHED"),
+                openDataset("parent-3").add("status", "RETIRED"));
+
+        assertThat(datasetIds(filterAsMember(catalog, statusQuery("PUBLISHED")))).containsExactly("parent", "parent-2", "parent-3");
+    }
+
+    private static jakarta.json.JsonObjectBuilder withVersions(jakarta.json.JsonObjectBuilder parent, String... versionIds) {
+        var refs = Json.createArrayBuilder();
+        for (var versionId : versionIds) {
+            refs.add(Json.createObjectBuilder().add("@id", versionId));
+        }
+        return parent.add("dcat:hasVersion", refs);
+    }
+
+    private static QuerySpec statusQuery(String status) {
+        return DseQuerySpec.Builder.newInstance()
+                .versionsFilter(new Criterion("properties.'https://w3id.org/edc/v0.0.1/ns/status'", "=", status))
+                .build();
     }
 
     private static ClaimToken memberToken() {
@@ -395,8 +449,12 @@ public class FederatedCatalogFilterServiceTest {
 
     /** Filters for a participant that holds only a membership credential (no domain credential). */
     private JsonArray filterAsMember(JsonObject catalog) {
+        return filterAsMember(catalog, QuerySpec.none());
+    }
+
+    private JsonArray filterAsMember(JsonObject catalog, QuerySpec query) {
         var service = new FederatedCatalogService(policyEngine, monitor, didResolverRegistry, transformerRegistry, jsonLd, httpClient);
-        return service.filterCatalog(Json.createArrayBuilder().add(catalog).build(), service.createContext(memberToken(), PARTICIPANT_DID), PARTICIPANT_DID);
+        return service.filterCatalog(Json.createArrayBuilder().add(catalog).build(), service.createContext(memberToken(), PARTICIPANT_DID), PARTICIPANT_DID, query);
     }
 
     /** Entries are JsonObjectBuilders or JsonValues. */

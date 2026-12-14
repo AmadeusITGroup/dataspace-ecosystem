@@ -12,7 +12,7 @@
  *
  */
 
-package org.eclipse.edc.dse.catalog.cache;
+package org.eclipse.edc.dse.common.lib;
 
 import org.eclipse.edc.spi.query.OperatorPredicate;
 
@@ -38,9 +38,9 @@ public final class DseInOperatorPredicate implements OperatorPredicate {
     @Override
     public boolean test(Object property, Object operandRight) {
         if (!(operandRight instanceof Iterable<?> iterable)) {
-            throw new IllegalArgumentException("Operators ['IN', 'NOT IN'] require the right-hand operand to be an "
-                    + Iterable.class.getName() + " but was "
-                    + (operandRight == null ? "null" : operandRight.getClass().getName()));
+            throw new IllegalArgumentException("Operators ['IN', 'NOT IN'] require the right-hand operand to be an " +
+                    Iterable.class.getName() + " but was " +
+                    (operandRight == null ? "null" : operandRight.getClass().getName()));
         }
 
         if (property instanceof List<?> list) {

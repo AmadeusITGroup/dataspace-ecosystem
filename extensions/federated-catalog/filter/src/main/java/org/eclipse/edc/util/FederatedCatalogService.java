@@ -11,6 +11,9 @@ import jakarta.json.JsonValue;
 import org.eclipse.dse.iam.policy.CatalogDiscoveryPolicyContext;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Catalog;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Dataset;
+import org.eclipse.edc.dse.common.catalog.DatasetCriteria;
+import org.eclipse.edc.dse.common.catalog.DatasetVersions;
+import org.eclipse.edc.dse.common.query.DseQuerySpec;
 import org.eclipse.edc.jsonld.spi.JsonLd;
 import org.eclipse.edc.jsonld.spi.JsonLdKeywords;
 import org.eclipse.edc.participant.spi.ParticipantAgent;
@@ -19,6 +22,7 @@ import org.eclipse.edc.policy.model.Policy;
 import org.eclipse.edc.spi.EdcException;
 import org.eclipse.edc.spi.iam.ClaimToken;
 import org.eclipse.edc.spi.monitor.Monitor;
+import org.eclipse.edc.spi.query.CriterionOperatorRegistry;
 import org.eclipse.edc.spi.query.QuerySpec;
 import org.eclipse.edc.spi.result.Result;
 import org.eclipse.edc.transform.spi.TypeTransformerRegistry;
@@ -44,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import static org.eclipse.edc.FilterConstants.VC_CLAIMS;
 import static org.eclipse.edc.VcCatalogFilterExtension.CATALOG_FILTER_SCOPE;
@@ -70,6 +75,7 @@ public class FederatedCatalogService {
     private final AuthorityCatalogFilterDidResolver didResolver;
     private final TypeTransformerRegistry transformerRegistry;
     private final JsonLd jsonLd;
+    private final CriterionOperatorRegistry criterionOperatorRegistry = DatasetCriteria.criterionOperatorRegistry();
 
     public FederatedCatalogService(PolicyEngine policyEngine, Monitor monitor, AuthorityCatalogFilterDidResolver didResolver, TypeTransformerRegistry transformerRegistry, JsonLd jsonLd, HttpClient httpClient) {
         this.policyEngine = policyEngine;
@@ -91,7 +97,7 @@ public class FederatedCatalogService {
             monitor.warning("No catalogs retrieved from the remote source");
             return catalogs;
         }
-        return filterCatalog(catalogs, policyContext, participantDid);
+        return filterCatalog(catalogs, policyContext, participantDid, query);
     }
 
     /**
@@ -99,8 +105,14 @@ public class FederatedCatalogService {
      * a {@link Catalog} only to evaluate those policies; the returned JSON is the input JSON keeping only the entries
      * that were evaluated and passed (allow-list). The participant's own catalog is returned unchanged; a catalog that
      * cannot be read is dropped.
+     * <p>
+     * A parent that is not visible is removed with all its versions, a version that is not visible is removed alone.
+     * When the query has a {@code versionsFilterExpression}, a parent is also removed with its versions when none of its
+     * visible versions match it, since the federated catalog matched it against every version.
      */
-    protected JsonArray filterCatalog(JsonArray catalogs, CatalogDiscoveryPolicyContext policyContext, String participantDid) {
+    protected JsonArray filterCatalog(JsonArray catalogs, CatalogDiscoveryPolicyContext policyContext, String participantDid,
+                                      @Nullable QuerySpec query) {
+        var versionsFilter = versionsFilter(query);
         var filteredCatalogs = Json.createArrayBuilder();
         for (var catalogJson : catalogs) {
             if (!(catalogJson instanceof JsonObject catalogObject)) {
@@ -115,7 +127,7 @@ public class FederatedCatalogService {
                 filteredCatalogs.add(catalogObject);
                 continue;
             }
-            filteredCatalogs.add(keepVisibleEntries(catalogObject, catalog, policyContext, null));
+            filteredCatalogs.add(keepVisibleEntries(catalogObject, catalog, policyContext, versionsFilter, null));
         }
         return filteredCatalogs.build();
     }
@@ -142,12 +154,13 @@ public class FederatedCatalogService {
      * catalog before the comparison. Nested catalogs that stay are filtered the same way; one the transformer rejects
      * is dropped. Every other key is kept as is.
      *
+     * @param versionsFilter   the versions filter of the query, applied to the parents of this catalog only
      * @param inheritedContext the {@code @context} of the enclosing catalog, for nested catalogs without their own
      */
     private JsonObject keepVisibleEntries(JsonObject catalogObject, Catalog catalog, CatalogDiscoveryPolicyContext policyContext,
-                                          @Nullable JsonValue inheritedContext) {
+                                          @Nullable Predicate<Dataset> versionsFilter, @Nullable JsonValue inheritedContext) {
         var context = catalogObject.containsKey(JsonLdKeywords.CONTEXT) ? catalogObject.get(JsonLdKeywords.CONTEXT) : inheritedContext;
-        var visibleIds = visibleDatasetIds(catalog, policyContext);
+        var visibleIds = visibleDatasetIds(catalog, policyContext, versionsFilter);
         var builder = Json.createObjectBuilder(catalogObject);
         var changed = false;
         for (var key : DATASET_KEYS) {
@@ -160,17 +173,40 @@ public class FederatedCatalogService {
     }
 
     /**
-     * The ids of the datasets of the catalog that passed their policy evaluation. An id that is also the id of a
+     * The ids of the datasets of the catalog that passed their policy evaluation, grouped by parent: the versions of a
+     * parent that did not pass are not visible, nor is a parent (with its versions) none of whose visible versions match
+     * {@code versionsFilter}, nor a version that no parent of the catalog references. An id that is also the id of a
      * denied dataset is not visible.
      */
-    private Set<String> visibleDatasetIds(Catalog catalog, CatalogDiscoveryPolicyContext policyContext) {
+    private Set<String> visibleDatasetIds(Catalog catalog, CatalogDiscoveryPolicyContext policyContext,
+                                          @Nullable Predicate<Dataset> versionsFilter) {
         var passed = new HashSet<String>();
         var denied = new HashSet<String>();
         for (var dataset : catalog.getDatasets()) {
             (evaluateDatasetPolicy(dataset, policyContext) ? passed : denied).add(dataset.getId());
         }
         passed.removeAll(denied);
-        return passed;
+
+        var visible = new HashSet<String>();
+        for (var group : DatasetVersions.group(catalog.getDatasets())) {
+            if (!passed.contains(group.parent().getId())) {
+                continue;
+            }
+            var visibleVersions = group.versions().stream().filter(version -> passed.contains(version.getId())).toList();
+            if (versionsFilter != null && visibleVersions.stream().noneMatch(versionsFilter)) {
+                continue;
+            }
+            visible.add(group.parent().getId());
+            visibleVersions.forEach(version -> visible.add(version.getId()));
+        }
+        return visible;
+    }
+
+    private @Nullable Predicate<Dataset> versionsFilter(@Nullable QuerySpec query) {
+        if (query instanceof DseQuerySpec dseQuery && !dseQuery.getVersionsFilterExpression().isEmpty()) {
+            return DatasetCriteria.allOf(criterionOperatorRegistry, dseQuery.getVersionsFilterExpression());
+        }
+        return null;
     }
 
     /**
@@ -225,7 +261,7 @@ public class FederatedCatalogService {
         if (nested == null) {
             return null;
         }
-        var filtered = keepVisibleEntries(withContext, nested, policyContext, context);
+        var filtered = keepVisibleEntries(withContext, nested, policyContext, null, context);
         // do not add the inherited @context to the entry in the reply
         return filtered == withContext ? nestedObject : removeInheritedContext(filtered, nestedObject);
     }

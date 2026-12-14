@@ -137,6 +137,17 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
     private static final String CATEGORY_PREFIX = "urn:amadeus:platform:content-management:taxonomy:category:";
     private static final String CATEGORY_ORDER = CATEGORY_PREFIX + "Order";
     private static final String CATEGORY_ORDER_MANAGEMENT_SYSTEM = CATEGORY_PREFIX + "Order:subcategory:Order_Management_System";
+
+    // Parent/version assets for the parent-centric catalog query tests (see createVersionedAssets).
+    private static final String VERSIONED_PREFIX = "urn:dse:system-test:versioned-event:";
+    private static final String ASSET_ID_VERSIONED_A = VERSIONED_PREFIX + "a";
+    private static final String ASSET_ID_VERSIONED_A_V1 = ASSET_ID_VERSIONED_A + ":1.0.0";
+    private static final String ASSET_ID_VERSIONED_A_V2 = ASSET_ID_VERSIONED_A + ":2.0.0";
+    private static final String ASSET_ID_VERSIONED_B = VERSIONED_PREFIX + "b";
+    private static final String ASSET_ID_VERSIONED_B_V1 = ASSET_ID_VERSIONED_B + ":1.0.0";
+    private static final String ASSET_ID_VERSIONED_C = VERSIONED_PREFIX + "c";
+    private static final String ASSET_ID_VERSIONED_ORPHAN_V1 = VERSIONED_PREFIX + "orphan:1.0.0";
+    private static final String VERSIONED_PUBLISHER = "publisher-versions";
     private static final String EVENT_HUB_CONNECTION_STRING_ALIAS = "event-hub-connection-string";
     private static final String EVENT_HUB_CONNECTION_STRING_SECRET = "Endpoint=sb://eventhubs;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
     private static final String LOCAL_CONSUMER_EVENT_HUB_CONNECTION_STRING = "Endpoint=sb://localhost:52717;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;";
@@ -582,6 +593,68 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
 
         createOrderCreatedEventAssetsAndContracts();
         createThemedAssets();
+        createVersionedAssets();
+    }
+
+    /**
+     * Seeds parents linked to their versions through {@code dcat:hasVersion}; only versions carry {@code adms:status}.
+     * <pre>
+     *   a (vp-a) -> a:1.0.0 PUBLISHED, a:2.0.0 DRAFT
+     *   b (vp-b) -> b:1.0.0 DEPRECATED
+     *   c (vp-c)    no versions
+     *   orphan:1.0.0 PUBLISHED, its parent does not exist, so it is never returned
+     * </pre>
+     */
+    private static void createVersionedAssets() {
+        PROVIDER.createRawAssetWithDefaultContract(versionedParent(ASSET_ID_VERSIONED_A, "vp-a", ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2));
+        PROVIDER.createRawAssetWithDefaultContract(version(ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A, "PUBLISHED"));
+        PROVIDER.createRawAssetWithDefaultContract(version(ASSET_ID_VERSIONED_A_V2, ASSET_ID_VERSIONED_A, "DRAFT"));
+        PROVIDER.createRawAssetWithDefaultContract(versionedParent(ASSET_ID_VERSIONED_B, "vp-b", ASSET_ID_VERSIONED_B_V1));
+        PROVIDER.createRawAssetWithDefaultContract(version(ASSET_ID_VERSIONED_B_V1, ASSET_ID_VERSIONED_B, "DEPRECATED"));
+        PROVIDER.createRawAssetWithDefaultContract(versionedParent(ASSET_ID_VERSIONED_C, "vp-c"));
+        PROVIDER.createRawAssetWithDefaultContract(version(ASSET_ID_VERSIONED_ORPHAN_V1, VERSIONED_PREFIX + "missing", "PUBLISHED"));
+    }
+
+    private static JsonObject versionedParent(String id, String identifier, String... versionIds) {
+        var versions = Json.createArrayBuilder();
+        Arrays.stream(versionIds).forEach(versionId -> versions.add(Json.createObjectBuilder().add("@id", versionId)));
+        // a parent needs a whitelisted category; versions (dct:isVersionOf) are exempt
+        var properties = versionedProperties(identifier)
+                .add("dcat:theme", Json.createArrayBuilder()
+                        .add(Json.createObjectBuilder().add("@id", AbstractParticipant.DEFAULT_WHITELISTED_THEME_ID)))
+                .add("dcat:hasVersion", versions);
+        return versionedAsset(id, properties);
+    }
+
+    private static JsonObject version(String id, String parentId, String status) {
+        var properties = versionedProperties(id)
+                .add("dct:isVersionOf", Json.createObjectBuilder().add("@id", parentId))
+                .add("adms:status", status);
+        return versionedAsset(id, properties);
+    }
+
+    private static jakarta.json.JsonObjectBuilder versionedProperties(String identifier) {
+        return Json.createObjectBuilder()
+                .add("dct:identifier", identifier)
+                .add("dct:publisher", VERSIONED_PUBLISHER)
+                .add("dct:type", "EVENT");
+    }
+
+    private static JsonObject versionedAsset(String id, jakarta.json.JsonObjectBuilder properties) {
+        return Json.createObjectBuilder()
+                .add("@context", Json.createObjectBuilder()
+                        .add("@vocab", EDC_NAMESPACE)
+                        .add("dct", "http://purl.org/dc/terms/")
+                        .add("dcat", "http://www.w3.org/ns/dcat#")
+                        .add("adms", "http://www.w3.org/ns/adms#"))
+                .add("@id", id)
+                .add("@type", "Asset")
+                .add("properties", properties)
+                .add("dataAddress", Json.createObjectBuilder()
+                        .add("@type", "DataAddress")
+                        .add("type", "HttpData")
+                        .add("baseUrl", "http://provider-backend:8080/api/provider/data"))
+                .build();
     }
 
     /**
@@ -683,7 +756,13 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
                     ASSET_ID_DCAT_DISTRIBUTION,
                     ASSET_ID_ORDER_CREATED_EVENT,
                     ASSET_ID_ORDER_CREATED_EVENT_V1,
-                    ASSET_ID_THEMED_ORDER_MANAGEMENT_SYSTEM
+                    ASSET_ID_THEMED_ORDER_MANAGEMENT_SYSTEM,
+                    ASSET_ID_VERSIONED_A,
+                    ASSET_ID_VERSIONED_A_V1,
+                    ASSET_ID_VERSIONED_A_V2,
+                    ASSET_ID_VERSIONED_B,
+                    ASSET_ID_VERSIONED_B_V1,
+                    ASSET_ID_VERSIONED_C
             );
 
             assertThat(queryParticipantDatasets(PROVIDER.did(), PROVIDER.controlPlaneCatalogFilterUrl()))
@@ -1345,6 +1424,280 @@ public class LocalEndToEndTests extends AbstractEndToEndTests {
             try (var reader = Json.createReader(new StringReader(body))) {
                 return reader.readArray();
             }
+        }
+    }
+
+    /**
+     * Parent-centric catalog queries over the assets seeded by {@link #createVersionedAssets()}: offset, limit and
+     * sort apply to parents, each parent is returned with all its versions, {@code versionsFilterExpression} keeps
+     * parents with at least one matching version, and {@code queries} are OR groups on parents.
+     */
+    @Nested
+    class VersionedCatalogTest {
+
+        private static final String EDC_NS = "https://w3id.org/edc/v0.0.1/ns/";
+        private static final String PROP_IDENTIFIER = "properties.'http://purl.org/dc/terms/identifier'";
+        private static final String PROP_PUBLISHER = "properties.'http://purl.org/dc/terms/publisher'";
+        private static final String PROP_STATUS = "properties.'http://www.w3.org/ns/adms#status'";
+        private static final String CATALOG_QUERY_URL = AUTHORITY.federatedCatalogManagementUrl() + "/v4/catalogs/request";
+        private static final String CATALOG_COUNT_URL = AUTHORITY.federatedCatalogManagementUrl() + "/v4/catalogs/query/count";
+        private static final String MANAGEMENT_CONTEXT_V2 = "https://w3id.org/edc/connector/management/v2";
+        private static final String DSP_PARTICIPANT_ID = "https://w3id.org/dspace/2025/1/participantId";
+        private static final List<String> ALL_VERSIONED = List.of(
+                ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2,
+                ASSET_ID_VERSIONED_B, ASSET_ID_VERSIONED_B_V1,
+                ASSET_ID_VERSIONED_C);
+
+        @Test
+        void parentFilter_returnsParentsWithAllVersions_andDropsOrphans() {
+            awaitDatasetIds(CATALOG_QUERY_URL, query().build(), ids -> assertThat(ids)
+                    .containsExactlyElementsOf(ALL_VERSIONED)
+                    .doesNotContain(ASSET_ID_VERSIONED_ORPHAN_V1));
+        }
+
+        @Test
+        void limit_countsParentsOnly() {
+            awaitDatasetIds(CATALOG_QUERY_URL, query().add("limit", 1).build(), ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2));
+        }
+
+        @Test
+        void offset_skipsWholeParents() {
+            awaitDatasetIds(CATALOG_QUERY_URL, query().add("offset", 1).add("limit", 1).build(), ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_B, ASSET_ID_VERSIONED_B_V1));
+        }
+
+        @Test
+        void versionsFilter_returnsParentsWithAtLeastOneMatchingVersion_withAllVersions() {
+            var spec = query()
+                    .add("versionsFilterExpression", Json.createArrayBuilder().add(criterion(PROP_STATUS, "=", "PUBLISHED")))
+                    .build();
+
+            awaitDatasetIds(CATALOG_QUERY_URL, spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2));
+        }
+
+        @Test
+        void versionsFilterIn_returnsParentsWithOneVersionHavingAnyOfTheValues() {
+            var spec = query()
+                    .add("versionsFilterExpression", Json.createArrayBuilder().add(inCriterion(PROP_STATUS, "PUBLISHED", "DEPRECATED")))
+                    .build();
+
+            awaitDatasetIds(CATALOG_QUERY_URL, spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2,
+                            ASSET_ID_VERSIONED_B, ASSET_ID_VERSIONED_B_V1));
+        }
+
+        @Test
+        void versionsFilterIn_withSingleValue_behavesLikeEquals() {
+            var spec = query()
+                    .add("versionsFilterExpression", Json.createArrayBuilder().add(inCriterion(PROP_STATUS, "DEPRECATED")))
+                    .build();
+
+            awaitDatasetIds(CATALOG_QUERY_URL, spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_B, ASSET_ID_VERSIONED_B_V1));
+        }
+
+        @Test
+        void parentFilterIn_returnsParentsHavingAnyOfTheValues() {
+            var spec = query()
+                    .add("filterExpression", Json.createArrayBuilder()
+                            .add(criterion(PROP_PUBLISHER, "=", VERSIONED_PUBLISHER))
+                            .add(inCriterion(PROP_IDENTIFIER, "vp-a", "vp-c")))
+                    .build();
+
+            awaitDatasetIds(CATALOG_QUERY_URL, spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2, ASSET_ID_VERSIONED_C));
+        }
+
+        @Test
+        void versionsFilter_withManagementContext_usesEdcPrefixedFields() {
+            // the management/v2 context has no @vocab: the DSE fields are prefixed and their entries typed
+            var spec = Json.createObjectBuilder()
+                    .add("@context", Json.createArrayBuilder().add(MANAGEMENT_CONTEXT_V2))
+                    .add("@type", "QuerySpec")
+                    .add("filterExpression", Json.createArrayBuilder()
+                            .add(typed(criterion(PROP_PUBLISHER, "=", VERSIONED_PUBLISHER), "Criterion")))
+                    .add("edc:versionsFilterExpression", Json.createArrayBuilder()
+                            .add(typed(inCriterion(PROP_STATUS, "PUBLISHED", "DEPRECATED"), "Criterion")))
+                    .add("sortField", PROP_IDENTIFIER)
+                    .add("sortOrder", "ASC")
+                    .build();
+
+            awaitDatasetIds(CATALOG_QUERY_URL, spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2,
+                            ASSET_ID_VERSIONED_B, ASSET_ID_VERSIONED_B_V1));
+        }
+
+        @Test
+        void versionsFilter_withoutParentFilter_ignoresOrphans() {
+            var spec = Json.createObjectBuilder()
+                    .add("@context", Json.createObjectBuilder().add("@vocab", EDC_NS))
+                    .add("versionsFilterExpression", Json.createArrayBuilder().add(criterion(PROP_STATUS, "=", "PUBLISHED")))
+                    .build();
+
+            awaitDatasetIds(CATALOG_QUERY_URL, spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2));
+        }
+
+        @Test
+        void queries_areOrGroupsOnParents() {
+            var spec = query()
+                    .add("queries", Json.createArrayBuilder()
+                            .add(Json.createObjectBuilder().add("filterExpression", Json.createArrayBuilder().add(criterion(PROP_IDENTIFIER, "=", "vp-b"))))
+                            .add(Json.createObjectBuilder().add("filterExpression", Json.createArrayBuilder().add(criterion(PROP_IDENTIFIER, "=", "vp-c")))))
+                    .build();
+
+            awaitDatasetIds(CATALOG_QUERY_URL, spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_B, ASSET_ID_VERSIONED_B_V1, ASSET_ID_VERSIONED_C));
+        }
+
+        @Test
+        void parentFilterOnVersionOnlyField_matchesNothing() {
+            // wait for the crawler first so the empty result is meaningful
+            awaitDatasetIds(CATALOG_QUERY_URL, query().build(), ids -> assertThat(ids).containsAll(ALL_VERSIONED));
+            var spec = Json.createObjectBuilder()
+                    .add("@context", Json.createObjectBuilder().add("@vocab", EDC_NS))
+                    .add("filterExpression", Json.createArrayBuilder()
+                            .add(criterion(PROP_PUBLISHER, "=", VERSIONED_PUBLISHER))
+                            .add(criterion(PROP_STATUS, "=", "PUBLISHED")))
+                    .build();
+
+            assertThat(queryCatalogWithFilter(CATALOG_QUERY_URL, spec, 0)).isEmpty();
+        }
+
+        @Test
+        void count_countsParentsOnly() {
+            var versionsFiltered = query()
+                    .add("versionsFilterExpression", Json.createArrayBuilder().add(criterion(PROP_STATUS, "=", "PUBLISHED")))
+                    .build();
+
+            awaitProviderDatasetCount(query().build(), 3);
+            awaitProviderDatasetCount(versionsFiltered, 1);
+        }
+
+        @Test
+        void participantControlPlane_propagatesVersionsFilterThroughCatalogFilter() {
+            var spec = query()
+                    .add("versionsFilterExpression", Json.createArrayBuilder().add(criterion(PROP_STATUS, "=", "PUBLISHED")))
+                    .build();
+
+            awaitControlPlaneDatasetIds(spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2));
+        }
+
+        @Test
+        void participantControlPlane_propagatesInOperatorOnParentsAndVersions() {
+            var spec = query()
+                    .add("filterExpression", Json.createArrayBuilder()
+                            .add(inCriterion(PROP_PUBLISHER, VERSIONED_PUBLISHER)))
+                    .add("versionsFilterExpression", Json.createArrayBuilder().add(inCriterion(PROP_STATUS, "PUBLISHED", "DEPRECATED")))
+                    .build();
+
+            awaitControlPlaneDatasetIds(spec, ids -> assertThat(ids)
+                    .containsExactly(ASSET_ID_VERSIONED_A, ASSET_ID_VERSIONED_A_V1, ASSET_ID_VERSIONED_A_V2,
+                            ASSET_ID_VERSIONED_B, ASSET_ID_VERSIONED_B_V1));
+        }
+
+        private static jakarta.json.JsonObjectBuilder query() {
+            return Json.createObjectBuilder()
+                    .add("@context", Json.createObjectBuilder().add("@vocab", EDC_NS))
+                    .add("@type", "QuerySpec")
+                    .add("filterExpression", Json.createArrayBuilder().add(criterion(PROP_PUBLISHER, "=", VERSIONED_PUBLISHER)))
+                    .add("sortField", PROP_IDENTIFIER)
+                    .add("sortOrder", "ASC");
+        }
+
+        private static jakarta.json.JsonObjectBuilder typed(jakarta.json.JsonObjectBuilder builder, String type) {
+            return builder.add("@type", type);
+        }
+
+        private static jakarta.json.JsonObjectBuilder criterion(String left, String op, String right) {
+            return Json.createObjectBuilder()
+                    .add("operandLeft", left)
+                    .add("operator", op)
+                    .add("operandRight", right);
+        }
+
+        private static jakarta.json.JsonObjectBuilder inCriterion(String left, String... values) {
+            var right = Json.createArrayBuilder();
+            Arrays.stream(values).forEach(right::add);
+            return Json.createObjectBuilder()
+                    .add("operandLeft", left)
+                    .add("operator", "in")
+                    .add("operandRight", right);
+        }
+
+        private static List<String> datasetIds(List<JsonObject> datasets) {
+            return datasets.stream().map(ds -> ds.getString("@id", ds.getString(ID, null))).toList();
+        }
+
+        private void awaitDatasetIds(String url, JsonObject spec, Consumer<List<String>> assertion) {
+            await().atMost(TEST_TIMEOUT)
+                    .pollInterval(Duration.ofMillis(500))
+                    .untilAsserted(() -> assertion.accept(datasetIds(queryCatalogWithFilter(url, spec, 0))));
+        }
+
+        // the control plane returns the catalog filter's reply: the federated catalog management v4 form (dcat:dataset)
+        private static void awaitControlPlaneDatasetIds(JsonObject spec, Consumer<List<String>> assertion) {
+            await().atMost(TEST_TIMEOUT)
+                    .pollInterval(Duration.ofMillis(500))
+                    .untilAsserted(() -> {
+                        var body = given()
+                                .baseUri(CONSUMER.controlPlaneCatalogFilterUrl())
+                                .contentType(JSON)
+                                .body(spec.toString())
+                                .when()
+                                .post()
+                                .then()
+                                .statusCode(200)
+                                .extract().body().asString();
+                        try (var reader = Json.createReader(new StringReader(body))) {
+                            var ids = reader.readArray().stream()
+                                    .map(JsonValue::asJsonObject)
+                                    .flatMap(catalog -> {
+                                        var datasets = catalog.get(CATALOG_FILTER_DATASET);
+                                        if (datasets == null) {
+                                            return java.util.stream.Stream.<JsonValue>empty();
+                                        }
+                                        return datasets instanceof JsonArray array ? array.stream() : java.util.stream.Stream.of(datasets);
+                                    })
+                                    .map(dataset -> dataset.asJsonObject().getString(ID, null))
+                                    .filter(id -> id != null && id.startsWith(VERSIONED_PREFIX))
+                                    .toList();
+                            assertion.accept(ids);
+                        }
+                    });
+        }
+
+        private static void awaitProviderDatasetCount(JsonObject spec, int expected) {
+            await().atMost(TEST_TIMEOUT)
+                    .pollInterval(Duration.ofMillis(500))
+                    .untilAsserted(() -> {
+                        var body = given()
+                                .baseUri(CATALOG_COUNT_URL)
+                                .contentType(JSON)
+                                .body(spec.toString())
+                                .when()
+                                .post()
+                                .then()
+                                .statusCode(200)
+                                .extract().body().asString();
+                        try (var reader = Json.createReader(new StringReader(body))) {
+                            var provider = reader.readArray().stream()
+                                    .map(JsonValue::asJsonObject)
+                                    .filter(c -> PROVIDER.did().equals(participantId(c)))
+                                    .findFirst()
+                                    .orElseThrow(() -> new AssertionError("No count for the provider catalog yet"));
+                            assertThat(provider.getInt("dse:datasetCount")).isEqualTo(expected);
+                        }
+                    });
+        }
+
+        // management v4 compacts dspace:participantId as an IRI node
+        private static String participantId(JsonObject catalog) {
+            var value = catalog.get(DSP_PARTICIPANT_ID);
+            return value instanceof JsonObject node ? node.getString(ID, null) : null;
         }
     }
 

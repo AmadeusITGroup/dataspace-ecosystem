@@ -12,7 +12,7 @@
  *
  */
 
-package org.eclipse.edc.dse.catalog.cache;
+package org.eclipse.edc.dse.common.lib;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

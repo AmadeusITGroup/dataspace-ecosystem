@@ -8,6 +8,7 @@ version = "unspecified"
 
 dependencies {
     api(project(":spi:common-spi"))
+    implementation(project(":core:common"))
     implementation(libs.jackson.core)
     implementation(libs.jackson.databind)
     implementation(libs.jackson.annotations)

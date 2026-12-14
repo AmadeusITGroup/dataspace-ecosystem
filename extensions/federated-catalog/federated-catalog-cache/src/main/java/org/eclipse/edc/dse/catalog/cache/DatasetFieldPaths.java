@@ -15,6 +15,7 @@
 package org.eclipse.edc.dse.catalog.cache;
 
 import org.eclipse.edc.connector.controlplane.catalog.spi.Dataset;
+import org.eclipse.edc.dse.common.catalog.DatasetCriteria;
 import org.eclipse.edc.dse.common.lib.DseReflectionUtil;
 import org.eclipse.edc.util.reflection.PathItem;
 import org.eclipse.edc.util.reflection.ReflectionException;
@@ -39,7 +40,6 @@ import java.util.regex.Pattern;
  */
 public final class DatasetFieldPaths {
 
-    static final String DATASETS_PREFIX = "datasets.";
     // the indexer form of DseReflectionUtil: <field>[<index>]
     private static final Pattern ARRAY_INDEXER = Pattern.compile(".*\\[([0-9])+\\]");
     // sentinel returned by resolveSegmentType when a segment lands on an open map/object: any path below it is valid.
@@ -55,9 +55,7 @@ public final class DatasetFieldPaths {
      * @return the path relative to a {@link Dataset}
      */
     public static String toDatasetPath(String queryPath) {
-        return queryPath.startsWith(DATASETS_PREFIX)
-                ? queryPath.substring(DATASETS_PREFIX.length())
-                : queryPath;
+        return DatasetCriteria.toDatasetPath(queryPath);
     }
 
     /**

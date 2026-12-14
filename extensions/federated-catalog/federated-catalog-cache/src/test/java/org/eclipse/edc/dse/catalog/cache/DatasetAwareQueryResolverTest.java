@@ -15,8 +15,14 @@
 package org.eclipse.edc.dse.catalog.cache;
 
 import org.eclipse.edc.connector.controlplane.catalog.spi.Catalog;
+import org.eclipse.edc.connector.controlplane.catalog.spi.DataService;
 import org.eclipse.edc.connector.controlplane.catalog.spi.Dataset;
+import org.eclipse.edc.connector.controlplane.catalog.spi.Distribution;
+import org.eclipse.edc.dse.common.catalog.DatasetCriteria;
+import org.eclipse.edc.dse.common.catalog.DatasetVersions;
 import org.eclipse.edc.dse.common.lib.DsePropertyLookup;
+import org.eclipse.edc.dse.common.query.DseQuerySpec;
+import org.eclipse.edc.policy.model.Policy;
 import org.eclipse.edc.query.CriterionOperatorRegistryImpl;
 import org.eclipse.edc.spi.query.Criterion;
 import org.eclipse.edc.spi.query.QuerySpec;
@@ -415,6 +421,378 @@ class DatasetAwareQueryResolverTest {
                     .toList();
 
             assertThat(catalogIds).containsExactlyInAnyOrder("cat-a", "cat-b");
+        }
+    }
+
+    // ── OR between sub-queries (DseQuerySpec) ────────────────────────────────
+
+    @Nested
+    @DisplayName("OR between DseQuerySpec sub-queries")
+    class OrBetweenSubQueries {
+
+        /**
+         * catalog-v (provider-v), stand-alone datasets (no dcat:hasVersion links):
+         *   "event-order"    theme "Order"
+         *   "event-order-v1" family "event-order" state "published"
+         *   "event-order-v2" family "event-order" state "draft"
+         *   "event-hotel"    theme "Hotel"
+         */
+        private Catalog versionedCatalog;
+
+        @BeforeEach
+        void setUp() {
+            versionedCatalog = catalog("cat-v", "provider-v",
+                    dataset("event-order", Map.of("theme", "Order")),
+                    dataset("event-order-v1", Map.of("family", "event-order", "state", "published")),
+                    dataset("event-order-v2", Map.of("family", "event-order", "state", "draft")),
+                    dataset("event-hotel", Map.of("theme", "Hotel")));
+        }
+
+        @Test
+        @DisplayName("returns datasets matching any sub-query")
+        void query_matchesAnySubQuery() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .query(specWithFilter("datasets.properties.theme", "=", "Order"))
+                    .query(specWithFilter("datasets.properties.state", "=", "published"))
+                    .build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versionedCatalog), spec)))
+                    .containsExactlyInAnyOrder("event-order", "event-order-v1");
+        }
+
+        @Test
+        @DisplayName("criteria inside a sub-query are combined with AND")
+        void query_subQueryCriteriaAreAnded() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .query(QuerySpec.Builder.newInstance()
+                            .filter(criterion("properties.family", "=", "event-order"))
+                            .filter(criterion("properties.state", "=", "draft"))
+                            .build())
+                    .query(specWithFilter("properties.theme", "=", "Hotel"))
+                    .build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versionedCatalog), spec)))
+                    .containsExactlyInAnyOrder("event-order-v2", "event-hotel");
+        }
+
+        @Test
+        @DisplayName("top-level filterExpression is ANDed with the OR of the sub-queries")
+        void query_topLevelFilterIsAndedWithSubQueries() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .filter(criterion("id", "!=", "event-order"))
+                    .query(specWithFilter("properties.theme", "=", "Order"))
+                    .query(specWithFilter("properties.state", "=", "published"))
+                    .build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versionedCatalog), spec)))
+                    .containsExactly("event-order-v1");
+        }
+
+        @Test
+        @DisplayName("a dataset matching several sub-queries is returned once")
+        void query_datasetMatchingSeveralSubQueries_isReturnedOnce() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .query(specWithFilter("properties.state", "=", "published"))
+                    .query(specWithFilter("properties.family", "=", "event-order"))
+                    .build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versionedCatalog), spec)))
+                    .containsExactlyInAnyOrder("event-order-v1", "event-order-v2");
+        }
+
+        @Test
+        @DisplayName("no sub-query matching drops the catalog")
+        void query_noSubQueryMatches_returnsEmpty() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .query(specWithFilter("properties.theme", "=", "Unknown"))
+                    .query(specWithFilter("properties.state", "=", "retired"))
+                    .build();
+
+            assertThat(resolver.query(Stream.of(versionedCatalog), spec)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("empty sub-query list behaves like a plain QuerySpec")
+        void query_emptySubQueries_behavesLikePlainQuerySpec() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .filter(criterion("properties.theme", "=", "Hotel"))
+                    .build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versionedCatalog), spec)))
+                    .containsExactly("event-hotel");
+        }
+
+        @Test
+        @DisplayName("pagination and sort apply to the combined OR result")
+        void query_paginationAndSortApplyToCombinedResult() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .query(specWithFilter("properties.theme", "=", "Order"))
+                    .query(specWithFilter("properties.theme", "=", "Hotel"))
+                    .query(specWithFilter("properties.state", "=", "published"))
+                    .sortField("id")
+                    .sortOrder(SortOrder.ASC)
+                    .offset(1)
+                    .limit(2)
+                    .build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versionedCatalog), spec)))
+                    .containsExactly("event-order", "event-order-v1");
+        }
+
+        private List<String> datasetIds(Stream<Catalog> result) {
+            return result.flatMap(c -> c.getDatasets().stream()).map(Dataset::getId).toList();
+        }
+    }
+
+    // ── Parents and versions (dcat:hasVersion) ───────────────────────────────
+
+    @Nested
+    @DisplayName("Parents and their versions")
+    class ParentsAndVersions {
+
+        /**
+         * catalog-p (provider-p):
+         *   p1 theme Order  -> p1:1 draft
+         *   p2 theme Order  -> p2:1 published, p2:2 draft
+         *   p3 theme Hotel  -> p3:1 published
+         *   s  theme Order  (stand-alone, no versions)
+         *   o:1 published   (orphan, its parent is not in the catalog)
+         */
+        private Catalog versioned;
+
+        @BeforeEach
+        void setUp() {
+            versioned = catalog("cat-p", "provider-p",
+                    parent("p1", "Order", "p1:1"),
+                    version("p1:1", "p1", "draft"),
+                    parent("p2", "Order", "p2:1", "p2:2"),
+                    version("p2:1", "p2", "published"),
+                    version("p2:2", "p2", "draft"),
+                    parent("p3", "Hotel", "p3:1"),
+                    version("p3:1", "p3", "published"),
+                    dataset("s", Map.of("theme", "Order")),
+                    version("o:1", "missing", "published"));
+        }
+
+        @Test
+        @DisplayName("no filter returns every parent followed by all its versions, orphans dropped")
+        void query_noFilter_returnsParentsWithAllVersions() {
+            var result = resolver.query(Stream.of(versioned), DseQuerySpec.Builder.newInstance().build());
+
+            assertThat(datasetIds(result)).containsExactly("p1", "p1:1", "p2", "p2:1", "p2:2", "p3", "p3:1", "s");
+        }
+
+        @Test
+        @DisplayName("limit counts parents only")
+        void query_limitCountsParents() {
+            var spec = DseQuerySpec.Builder.newInstance().limit(2).build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versioned), spec)))
+                    .containsExactly("p1", "p1:1", "p2", "p2:1", "p2:2");
+        }
+
+        @Test
+        @DisplayName("offset skips whole parents")
+        void query_offsetSkipsParents() {
+            var spec = DseQuerySpec.Builder.newInstance().offset(1).limit(1).build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versioned), spec)))
+                    .containsExactly("p2", "p2:1", "p2:2");
+        }
+
+        @Test
+        @DisplayName("parent filter selects parents and keeps all their versions")
+        void query_parentFilter_keepsAllVersions() {
+            var spec = DseQuerySpec.Builder.newInstance().filter(criterion("properties.theme", "=", "Order")).build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versioned), spec)))
+                    .containsExactly("p1", "p1:1", "p2", "p2:1", "p2:2", "s");
+        }
+
+        @Test
+        @DisplayName("parent filter is not evaluated against versions")
+        void query_parentFilterOnVersionField_matchesNothing() {
+            var spec = DseQuerySpec.Builder.newInstance().filter(criterion("properties.state", "=", "published")).build();
+
+            assertThat(resolver.query(Stream.of(versioned), spec)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("versions filter keeps parents with at least one matching version, with all their versions")
+        void query_versionsFilter_keepsParentsWithMatchingVersion() {
+            var spec = DseQuerySpec.Builder.newInstance().versionsFilter(criterion("properties.state", "=", "published")).build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versioned), spec)))
+                    .containsExactly("p2", "p2:1", "p2:2", "p3", "p3:1");
+        }
+
+        @Test
+        @DisplayName("versions criteria are ANDed on the same version")
+        void query_versionsCriteriaAreAndedOnSameVersion() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .versionsFilter(criterion("properties.state", "=", "published"))
+                    .versionsFilter(criterion("id", "=", "p2:2"))
+                    .build();
+
+            assertThat(resolver.query(Stream.of(versioned), spec)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("parent and versions filters are combined")
+        void query_parentAndVersionsFilter() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .filter(criterion("properties.theme", "=", "Order"))
+                    .versionsFilter(criterion("properties.state", "=", "published"))
+                    .build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versioned), spec)))
+                    .containsExactly("p2", "p2:1", "p2:2");
+        }
+
+        @Test
+        @DisplayName("OR sub-queries apply to parents")
+        void query_subQueriesApplyToParents() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .query(specWithFilter("id", "=", "p1"))
+                    .query(specWithFilter("properties.theme", "=", "Hotel"))
+                    .build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versioned), spec)))
+                    .containsExactly("p1", "p1:1", "p3", "p3:1");
+        }
+
+        @Test
+        @DisplayName("sort orders parents, versions stay after their parent")
+        void query_sortOrdersParents() {
+            var spec = DseQuerySpec.Builder.newInstance().sortField("id").sortOrder(SortOrder.DESC).build();
+
+            assertThat(datasetIds(resolver.query(Stream.of(versioned), spec)))
+                    .containsExactly("s", "p3", "p3:1", "p2", "p2:1", "p2:2", "p1", "p1:1");
+        }
+
+        @Test
+        @DisplayName("pagination counts parents across catalogs")
+        void query_paginationAcrossCatalogs() {
+            var other = catalog("cat-q", "provider-q", parent("q1", "Order", "q1:1"), version("q1:1", "q1", "published"));
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .versionsFilter(criterion("properties.state", "=", "published"))
+                    .sortField("id")
+                    .offset(1)
+                    .limit(2)
+                    .build();
+
+            var result = resolver.query(Stream.of(versioned, other), spec).toList();
+
+            assertThat(result).extracting(Catalog::getId).containsExactly("cat-p", "cat-q");
+            assertThat(datasetIds(result.stream())).containsExactly("p3", "p3:1", "q1", "q1:1");
+        }
+
+        @Test
+        @DisplayName("IN on versions matches a version having any of the values (state = draft OR state = published)")
+        void query_versionsFilterIn_matchesAnyValue() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .versionsFilter(criterion("properties.state", "in", List.of("draft", "published")))
+                    .build();
+
+            assertThat(datasetIds(productionResolver().query(Stream.of(versioned), spec)))
+                    .containsExactly("p1", "p1:1", "p2", "p2:1", "p2:2", "p3", "p3:1");
+        }
+
+        @Test
+        @DisplayName("IN on versions with no matching value returns nothing")
+        void query_versionsFilterIn_noMatch() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .versionsFilter(criterion("properties.state", "in", List.of("deprecated", "retired")))
+                    .build();
+
+            assertThat(productionResolver().query(Stream.of(versioned), spec)).isEmpty();
+        }
+
+        @Test
+        @DisplayName("IN on parents and on versions are combined")
+        void query_parentInAndVersionsIn() {
+            var spec = DseQuerySpec.Builder.newInstance()
+                    .filter(criterion("properties.theme", "in", List.of("Order", "Hotel")))
+                    .versionsFilter(criterion("properties.state", "in", List.of("draft")))
+                    .build();
+
+            assertThat(datasetIds(productionResolver().query(Stream.of(versioned), spec)))
+                    .containsExactly("p1", "p1:1", "p2", "p2:1", "p2:2");
+        }
+
+        @Test
+        @DisplayName("IN on a plain QuerySpec applies to parents")
+        void query_plainQuerySpecIn_appliesToParents() {
+            var spec = QuerySpec.Builder.newInstance()
+                    .filter(criterion("properties.theme", "in", List.of("Hotel", "Unknown")))
+                    .build();
+
+            assertThat(datasetIds(productionResolver().query(Stream.of(versioned), spec)))
+                    .containsExactly("p3", "p3:1");
+        }
+
+        // Same registry as DseFederatedCatalogCacheExtension.
+        private DatasetAwareQueryResolver productionResolver() {
+            return new DatasetAwareQueryResolver(DatasetCriteria.criterionOperatorRegistry());
+        }
+
+        private static Dataset parent(String id, String theme, String... versionIds) {
+            var refs = Stream.of(versionIds).map(v -> Map.of("@id", v)).toList();
+            return Dataset.Builder.newInstance().id(id)
+                    .property("theme", theme)
+                    .property(DatasetVersions.DCAT_HAS_VERSION, refs)
+                    .build();
+        }
+
+        private static Dataset version(String id, String parentId, String state) {
+            return Dataset.Builder.newInstance().id(id)
+                    .property("state", state)
+                    .property(DatasetVersions.DCT_IS_VERSION_OF, Map.of("@id", parentId))
+                    .build();
+        }
+
+        private List<String> datasetIds(Stream<Catalog> result) {
+            return result.flatMap(c -> c.getDatasets().stream()).map(Dataset::getId).toList();
+        }
+    }
+
+    // ── Catalog fields ───────────────────────────────────────────────────────
+
+    @Nested
+    @DisplayName("Catalog fields are preserved")
+    class CatalogFieldsPreserved {
+
+        @Test
+        @DisplayName("catalog-level offers and distributions survive filtering")
+        void query_preservesCatalogOffersAndDistributions() {
+            var policy = Policy.Builder.newInstance().build();
+            var distribution = Distribution.Builder.newInstance().format("HttpData")
+                    .dataService(DataService.Builder.newInstance().id("ds-service").build()).build();
+            var source = Catalog.Builder.newInstance().id("cat-o").participantId("provider-o")
+                    .offer("offer-1", policy)
+                    .distribution(distribution)
+                    .dataset(dataset("ds-o1", Map.of("dcterms:title", "Kept")))
+                    .build();
+
+            var result = resolver.query(Stream.of(source), specWithFilter("properties.dcterms:title", "=", "Kept")).toList();
+
+            assertThat(result).hasSize(1);
+            assertThat(result.get(0).getOffers()).containsEntry("offer-1", policy);
+            assertThat(result.get(0).getDistributions()).containsExactly(distribution);
+        }
+
+        @Test
+        @DisplayName("catalog-level offers and distributions survive on empty (sentinel) catalogs")
+        void query_preservesCatalogOffersAndDistributions_onEmptyCatalog() {
+            var policy = Policy.Builder.newInstance().build();
+            var source = Catalog.Builder.newInstance().id("cat-e").participantId("provider-e")
+                    .offer("offer-1", policy)
+                    .build();
+
+            var result = resolver.query(Stream.of(source), QuerySpec.none()).toList();
+
+            assertThat(result).hasSize(1);
+            assertThat(result.get(0).getOffers()).containsEntry("offer-1", policy);
         }
     }
 

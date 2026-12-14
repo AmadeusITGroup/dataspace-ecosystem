@@ -19,6 +19,7 @@ dependencies {
     implementation(libs.jakarta.rsApi)
     api(project(":spi:common-spi"))
     api(project(":spi:federated-catalog-filter-spi"))
+    implementation(project(":core:common"))
 
     testImplementation(libs.edc.core.junit)
     testImplementation(libs.edc.ext.jsonld)
