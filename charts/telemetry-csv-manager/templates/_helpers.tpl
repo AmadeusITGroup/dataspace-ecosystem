@@ -47,8 +47,8 @@ Telemetry CSV Manager Common labels
 {{- define "dse.telemetrycsvmanager.labels" -}}
 helm.sh/chart: {{ include "dse.chart" . }}
 {{ include "dse.telemetrycsvmanager.selectorLabels" . }}
-{{- if .Values.telemetrycsvmanager.image.tag }}
-app.kubernetes.io/version: {{ .Values.telemetrycsvmanager.image.tag | quote }}
+{{- with include "dse.telemetrycsvmanager.imageTag" . }}
+app.kubernetes.io/version: {{ . | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/component: {{ include "dse.telemetrycsvmanager.component" . }}
@@ -141,9 +141,21 @@ telemetrycsvmanager - extra labels for the pod template or the Service: the give
 app.kubernetes.io/component. Merged as a map, so a consumer that already sets
 app.kubernetes.io/component keeps its value and no key is written twice. Never
 used in selectorLabels: Deployment selectors are immutable.
-Usage: include "dse.telemetrycsvmanager.extraLabels" (dict "labels" .Values.telemetrycsvmanager.podLabels "context" $)
+With "version" true it also adds app.kubernetes.io/version, the deployed image
+tag, so a consumer value wins and the key is written once.
+Usage: include "dse.telemetrycsvmanager.extraLabels" (dict "labels" .Values.telemetrycsvmanager.podLabels "context" $ "version" true)
 */}}
 {{- define "dse.telemetrycsvmanager.extraLabels" -}}
-{{- $labels := merge (dict) (.labels | default dict) (dict "app.kubernetes.io/component" (include "dse.telemetrycsvmanager.component" .context)) -}}
+{{- $defaults := dict "app.kubernetes.io/component" (include "dse.telemetrycsvmanager.component" .context) -}}
+{{- if .version }}{{- with include "dse.telemetrycsvmanager.imageTag" .context }}{{- $_ := set $defaults "app.kubernetes.io/version" . -}}{{- end }}{{- end }}
+{{- $labels := merge (dict) (.labels | default dict) $defaults -}}
 {{- toYaml $labels -}}
+{{- end }}
+
+{{/*
+Image tag actually deployed: image.tag when set, else the chart appVersion
+(the DSE release version). Also the app.kubernetes.io/version label value.
+*/}}
+{{- define "dse.telemetrycsvmanager.imageTag" -}}
+{{- .Values.telemetrycsvmanager.image.tag | default .Chart.AppVersion -}}
 {{- end }}

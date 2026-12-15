@@ -47,8 +47,8 @@ Issuer Service Common labels
 {{- define "dse.issuerservice.labels" -}}
 helm.sh/chart: {{ include "dse.chart" . }}
 {{ include "dse.issuerservice.selectorLabels" . }}
-{{- if .Values.issuerservice.image.tag }}
-app.kubernetes.io/version: {{ .Values.issuerservice.image.tag | quote }}
+{{- with include "dse.issuerservice.imageTag" . }}
+app.kubernetes.io/version: {{ . | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/component: {{ include "dse.issuerservice.component" . }}
@@ -298,9 +298,21 @@ issuerservice - extra labels for the pod template or the Service: the given labe
 app.kubernetes.io/component. Merged as a map, so a consumer that already sets
 app.kubernetes.io/component keeps its value and no key is written twice. Never
 used in selectorLabels: Deployment selectors are immutable.
-Usage: include "dse.issuerservice.extraLabels" (dict "labels" .Values.issuerservice.podLabels "context" $)
+With "version" true it also adds app.kubernetes.io/version, the deployed image
+tag, so a consumer value wins and the key is written once.
+Usage: include "dse.issuerservice.extraLabels" (dict "labels" .Values.issuerservice.podLabels "context" $ "version" true)
 */}}
 {{- define "dse.issuerservice.extraLabels" -}}
-{{- $labels := merge (dict) (.labels | default dict) (dict "app.kubernetes.io/component" (include "dse.issuerservice.component" .context)) -}}
+{{- $defaults := dict "app.kubernetes.io/component" (include "dse.issuerservice.component" .context) -}}
+{{- if .version }}{{- with include "dse.issuerservice.imageTag" .context }}{{- $_ := set $defaults "app.kubernetes.io/version" . -}}{{- end }}{{- end }}
+{{- $labels := merge (dict) (.labels | default dict) $defaults -}}
 {{- toYaml $labels -}}
+{{- end }}
+
+{{/*
+Image tag actually deployed: image.tag when set, else the chart appVersion
+(the DSE release version). Also the app.kubernetes.io/version label value.
+*/}}
+{{- define "dse.issuerservice.imageTag" -}}
+{{- .Values.issuerservice.image.tag | default .Chart.AppVersion -}}
 {{- end }}

@@ -47,8 +47,8 @@ Federated Catalog Common labels
 {{- define "dse.federatedcatalog.labels" -}}
 helm.sh/chart: {{ include "dse.chart" . }}
 {{ include "dse.federatedcatalog.selectorLabels" . }}
-{{- if .Values.federatedcatalog.image.tag }}
-app.kubernetes.io/version: {{ .Values.federatedcatalog.image.tag | quote }}
+{{- with include "dse.federatedcatalog.imageTag" . }}
+app.kubernetes.io/version: {{ . | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/component: {{ include "dse.federatedcatalog.component" . }}
@@ -368,9 +368,21 @@ federatedcatalog - extra labels for the pod template or the Service: the given l
 app.kubernetes.io/component. Merged as a map, so a consumer that already sets
 app.kubernetes.io/component keeps its value and no key is written twice. Never
 used in selectorLabels: Deployment selectors are immutable.
-Usage: include "dse.federatedcatalog.extraLabels" (dict "labels" .Values.federatedcatalog.podLabels "context" $)
+With "version" true it also adds app.kubernetes.io/version, the deployed image
+tag, so a consumer value wins and the key is written once.
+Usage: include "dse.federatedcatalog.extraLabels" (dict "labels" .Values.federatedcatalog.podLabels "context" $ "version" true)
 */}}
 {{- define "dse.federatedcatalog.extraLabels" -}}
-{{- $labels := merge (dict) (.labels | default dict) (dict "app.kubernetes.io/component" (include "dse.federatedcatalog.component" .context)) -}}
+{{- $defaults := dict "app.kubernetes.io/component" (include "dse.federatedcatalog.component" .context) -}}
+{{- if .version }}{{- with include "dse.federatedcatalog.imageTag" .context }}{{- $_ := set $defaults "app.kubernetes.io/version" . -}}{{- end }}{{- end }}
+{{- $labels := merge (dict) (.labels | default dict) $defaults -}}
 {{- toYaml $labels -}}
+{{- end }}
+
+{{/*
+Image tag actually deployed: image.tag when set, else the chart appVersion
+(the DSE release version). Also the app.kubernetes.io/version label value.
+*/}}
+{{- define "dse.federatedcatalog.imageTag" -}}
+{{- .Values.federatedcatalog.image.tag | default .Chart.AppVersion -}}
 {{- end }}

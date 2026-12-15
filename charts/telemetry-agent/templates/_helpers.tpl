@@ -47,8 +47,8 @@ Telemetry Agent Common labels
 {{- define "dse.telemetryagent.labels" -}}
 helm.sh/chart: {{ include "dse.chart" . }}
 {{ include "dse.telemetryagent.selectorLabels" . }}
-{{- if .Values.telemetryagent.image.tag }}
-app.kubernetes.io/version: {{ .Values.telemetryagent.image.tag | quote }}
+{{- with include "dse.telemetryagent.imageTag" . }}
+app.kubernetes.io/version: {{ . | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/component: {{ include "dse.telemetryagent.component" . }}
@@ -422,9 +422,21 @@ telemetryagent - extra labels for the pod template or the Service: the given lab
 app.kubernetes.io/component. Merged as a map, so a consumer that already sets
 app.kubernetes.io/component keeps its value and no key is written twice. Never
 used in selectorLabels: Deployment selectors are immutable.
-Usage: include "dse.telemetryagent.extraLabels" (dict "labels" .Values.telemetryagent.podLabels "context" $)
+With "version" true it also adds app.kubernetes.io/version, the deployed image
+tag, so a consumer value wins and the key is written once.
+Usage: include "dse.telemetryagent.extraLabels" (dict "labels" .Values.telemetryagent.podLabels "context" $ "version" true)
 */}}
 {{- define "dse.telemetryagent.extraLabels" -}}
-{{- $labels := merge (dict) (.labels | default dict) (dict "app.kubernetes.io/component" (include "dse.telemetryagent.component" .context)) -}}
+{{- $defaults := dict "app.kubernetes.io/component" (include "dse.telemetryagent.component" .context) -}}
+{{- if .version }}{{- with include "dse.telemetryagent.imageTag" .context }}{{- $_ := set $defaults "app.kubernetes.io/version" . -}}{{- end }}{{- end }}
+{{- $labels := merge (dict) (.labels | default dict) $defaults -}}
 {{- toYaml $labels -}}
+{{- end }}
+
+{{/*
+Image tag actually deployed: image.tag when set, else the chart appVersion
+(the DSE release version). Also the app.kubernetes.io/version label value.
+*/}}
+{{- define "dse.telemetryagent.imageTag" -}}
+{{- .Values.telemetryagent.image.tag | default .Chart.AppVersion -}}
 {{- end }}

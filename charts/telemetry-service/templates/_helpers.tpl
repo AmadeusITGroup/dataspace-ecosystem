@@ -47,8 +47,8 @@ Telemetry Service Common labels
 {{- define "dse.telemetryservice.labels" -}}
 helm.sh/chart: {{ include "dse.chart" . }}
 {{ include "dse.telemetryservice.selectorLabels" . }}
-{{- if .Values.telemetryservice.image.tag }}
-app.kubernetes.io/version: {{ .Values.telemetryservice.image.tag | quote }}
+{{- with include "dse.telemetryservice.imageTag" . }}
+app.kubernetes.io/version: {{ . | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/component: {{ include "dse.telemetryservice.component" . }}
@@ -313,9 +313,21 @@ telemetryservice - extra labels for the pod template or the Service: the given l
 app.kubernetes.io/component. Merged as a map, so a consumer that already sets
 app.kubernetes.io/component keeps its value and no key is written twice. Never
 used in selectorLabels: Deployment selectors are immutable.
-Usage: include "dse.telemetryservice.extraLabels" (dict "labels" .Values.telemetryservice.podLabels "context" $)
+With "version" true it also adds app.kubernetes.io/version, the deployed image
+tag, so a consumer value wins and the key is written once.
+Usage: include "dse.telemetryservice.extraLabels" (dict "labels" .Values.telemetryservice.podLabels "context" $ "version" true)
 */}}
 {{- define "dse.telemetryservice.extraLabels" -}}
-{{- $labels := merge (dict) (.labels | default dict) (dict "app.kubernetes.io/component" (include "dse.telemetryservice.component" .context)) -}}
+{{- $defaults := dict "app.kubernetes.io/component" (include "dse.telemetryservice.component" .context) -}}
+{{- if .version }}{{- with include "dse.telemetryservice.imageTag" .context }}{{- $_ := set $defaults "app.kubernetes.io/version" . -}}{{- end }}{{- end }}
+{{- $labels := merge (dict) (.labels | default dict) $defaults -}}
 {{- toYaml $labels -}}
+{{- end }}
+
+{{/*
+Image tag actually deployed: image.tag when set, else the chart appVersion
+(the DSE release version). Also the app.kubernetes.io/version label value.
+*/}}
+{{- define "dse.telemetryservice.imageTag" -}}
+{{- .Values.telemetryservice.image.tag | default .Chart.AppVersion -}}
 {{- end }}

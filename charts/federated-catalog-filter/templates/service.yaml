@@ -8,8 +8,9 @@ metadata:
   name: {{ include "dse.fullname" . }}
   namespace: {{ .Release.Namespace | default "default" | quote }}
   labels:
-    {{- include "dse.labels" . | nindent 4 }}
-    {{- include "dse.federatedcatalogfilter.extraLabels" (dict "labels" .Values.federatedcatalogfilter.service.labels "context" $) | nindent 4 }}
+    helm.sh/chart: {{ include "dse.chart" . }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    {{- include "dse.federatedcatalogfilter.extraLabels" (dict "labels" .Values.federatedcatalogfilter.service.labels "context" $ "version" true) | nindent 4 }}
 spec:
   type: {{ .Values.federatedcatalogfilter.service.type }}
   ports:

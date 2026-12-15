@@ -47,8 +47,8 @@ Data Common labels
 {{- define "dse.dataplane.labels" -}}
 helm.sh/chart: {{ include "dse.chart" . }}
 {{ include "dse.dataplane.selectorLabels" . }}
-{{- if .Values.dataplane.image.tag }}
-app.kubernetes.io/version: {{ .Values.dataplane.image.tag | quote }}
+{{- with include "dse.dataplane.imageTag" . }}
+app.kubernetes.io/version: {{ . | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/component: {{ include "dse.dataplane.component" . }}
@@ -441,9 +441,21 @@ dataplane - extra labels for the pod template or the Service: the given labels p
 app.kubernetes.io/component. Merged as a map, so a consumer that already sets
 app.kubernetes.io/component keeps its value and no key is written twice. Never
 used in selectorLabels: Deployment selectors are immutable.
-Usage: include "dse.dataplane.extraLabels" (dict "labels" .Values.dataplane.podLabels "context" $)
+With "version" true it also adds app.kubernetes.io/version, the deployed image
+tag, so a consumer value wins and the key is written once.
+Usage: include "dse.dataplane.extraLabels" (dict "labels" .Values.dataplane.podLabels "context" $ "version" true)
 */}}
 {{- define "dse.dataplane.extraLabels" -}}
-{{- $labels := merge (dict) (.labels | default dict) (dict "app.kubernetes.io/component" (include "dse.dataplane.component" .context)) -}}
+{{- $defaults := dict "app.kubernetes.io/component" (include "dse.dataplane.component" .context) -}}
+{{- if .version }}{{- with include "dse.dataplane.imageTag" .context }}{{- $_ := set $defaults "app.kubernetes.io/version" . -}}{{- end }}{{- end }}
+{{- $labels := merge (dict) (.labels | default dict) $defaults -}}
 {{- toYaml $labels -}}
+{{- end }}
+
+{{/*
+Image tag actually deployed: image.tag when set, else the chart appVersion
+(the DSE release version). Also the app.kubernetes.io/version label value.
+*/}}
+{{- define "dse.dataplane.imageTag" -}}
+{{- .Values.dataplane.image.tag | default .Chart.AppVersion -}}
 {{- end }}

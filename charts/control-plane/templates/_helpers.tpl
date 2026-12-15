@@ -47,8 +47,8 @@ Control Common labels
 {{- define "dse.controlplane.labels" -}}
 helm.sh/chart: {{ include "dse.chart" . }}
 {{ include "dse.controlplane.selectorLabels" . }}
-{{- if .Values.controlplane.image.tag }}
-app.kubernetes.io/version: {{ .Values.controlplane.image.tag | quote }}
+{{- with include "dse.controlplane.imageTag" . }}
+app.kubernetes.io/version: {{ . | quote }}
 {{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/component: {{ include "dse.controlplane.component" . }}
@@ -68,10 +68,14 @@ labels plus app.kubernetes.io/component. Merged as a map, so a consumer that
 already sets app.kubernetes.io/component keeps its value and no key is
 written twice. Never used in selectorLabels: Deployment selectors are
 immutable.
-Usage: include "dse.controlplane.extraLabels" (dict "labels" .Values.controlplane.podLabels "context" $)
+With "version" true it also adds app.kubernetes.io/version, the deployed image
+tag, so a consumer value wins and the key is written once.
+Usage: include "dse.controlplane.extraLabels" (dict "labels" .Values.controlplane.podLabels "context" $ "version" true)
 */}}
 {{- define "dse.controlplane.extraLabels" -}}
-{{- $labels := merge (dict) (.labels | default dict) (dict "app.kubernetes.io/component" (include "dse.controlplane.component" .context)) -}}
+{{- $defaults := dict "app.kubernetes.io/component" (include "dse.controlplane.component" .context) -}}
+{{- if .version }}{{- with include "dse.controlplane.imageTag" .context }}{{- $_ := set $defaults "app.kubernetes.io/version" . -}}{{- end }}{{- end }}
+{{- $labels := merge (dict) (.labels | default dict) $defaults -}}
 {{- toYaml $labels -}}
 {{- end }}
 
@@ -497,4 +501,12 @@ active for this component").
 */}}
 {{- define "dse.controlplane.vaultAzureEnabled" -}}
 {{- if or .Values.controlplane.vault.azure.name (and .Values.global.vault.azure.name (or (eq .Values.global.vaultProvider "azure") (eq .Values.global.vaultProvider "azurevault"))) -}}true{{- end -}}
+{{- end }}
+
+{{/*
+Image tag actually deployed: image.tag when set, else the chart appVersion
+(the DSE release version). Also the app.kubernetes.io/version label value.
+*/}}
+{{- define "dse.controlplane.imageTag" -}}
+{{- .Values.controlplane.image.tag | default .Chart.AppVersion -}}
 {{- end }}
