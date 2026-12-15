@@ -42,6 +42,15 @@ dependencies {
     testImplementation(libs.edc.core.junit)
     testImplementation(libs.edc.lib.json)
     testImplementation(libs.assertj)
+    // DCP presentation verification as wired by the control plane (controlplane-dcp-bom), for the
+    // presentation format regression test (PSMP-12384, EDC 0.18.2 mixed VCDM 1.1 / 2.0 presentations)
+    testImplementation(libs.edc.lib.vc.jwt)
+    testImplementation(libs.edc.dcp.service)
+    testImplementation(libs.edc.dcp.transform)
+    testImplementation(libs.edc.lib.vc)
+    testImplementation(libs.edc.lib.token)
+    testImplementation(libs.edc.lib.jsonld)
+    testImplementation(libs.nimbus.jwt)
 }
 
 edcBuild {
