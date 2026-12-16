@@ -1,7 +1,7 @@
 # Dataspace Ecosystem
 
 ![EDC Version](https://img.shields.io/badge/EDC-0.18.2-blue)
-![DSE_Version](https://img.shields.io/badge/DSE-0.8.1-orange)
+![DSE_Version](https://img.shields.io/badge/DSE-0.8.2-orange)
 [![Public Documentation](https://img.shields.io/badge/📚_Public_Documentation-Visit_Site-green)](https://amadeusitgroup.github.io/dataspace-ecosystem/)
 
 ## 1. Overview
